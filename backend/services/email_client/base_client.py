@@ -1,6 +1,6 @@
 """Abstract base class for email clients."""
 from abc import ABC, abstractmethod
-from datetime import date
+from datetime import date, datetime
 from typing import List, Tuple, Optional
 from dataclasses import dataclass
 
@@ -14,6 +14,10 @@ class RawEmail:
     date: date
     body_html: str
     body_text: str
+    # Naive UTC send time, used to process an order's emails in the order they were sent.
+    # For a forwarded email this (and sender/subject/date) is the *original* message's.
+    sent_at: Optional[datetime] = None
+    forwarded: bool = False
 
 
 class BaseEmailClient(ABC):
@@ -97,6 +101,7 @@ class BaseEmailClient(ABC):
         progress_callback=None,
         subject_filter=None,
         subject_hints=None,
+        sender_subject_hints=None,
     ) -> List[RawEmail]:
         """
         Search and fetch all emails in date range.

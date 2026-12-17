@@ -56,7 +56,7 @@ class Item:
     def clean_name(name: str) -> str:
         """Clean item name: drop 'Pokemon'/'Pokémon' (plus a following 'TCG:' brand tag,
         e.g. "Pokémon TCG: Elite Trainer Box" -> "Elite Trainer Box") and extra whitespace."""
-        cleaned = re.sub(r'\bPok[eé]mon\b(?:\s+TCG\b)?\s*:?\s*', '', name, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\bPok[eé]?mon\b(?:\s+TCG\b)?\s*:?\s*', '', name, flags=re.IGNORECASE)
         # A bare leading "TCG:" — left behind in history saved before the rule above
         cleaned = re.sub(r'^\s*TCG\s*:\s*', '', cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r'\s+', ' ', cleaned).strip(' :-')

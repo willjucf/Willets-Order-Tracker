@@ -176,6 +176,8 @@ def _backfill_order_stores(cursor):
         ("Best Buy", "order_number LIKE 'BBY%'"),
         ("Pokemon Center", "order_number GLOB 'P[0-9]*'"),
         ("Costco", "length(order_number) = 10 AND order_number GLOB '[0-9]*'"),
+        ("Sam's Club", "(length(order_number) = 11 AND order_number GLOB '10[0-9]*') "
+                       "OR order_number GLOB '8000-[0-9][0-9][0-9][0-9]-*'"),
         ("Walmart", "length(order_number) = 15 AND order_number GLOB '2000[0-9]*'"),
     ]
     for store, where in patterns:

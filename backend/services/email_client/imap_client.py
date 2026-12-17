@@ -2,6 +2,7 @@
 import imaplib
 import email
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from email.header import decode_header
 from datetime import date, datetime
@@ -9,6 +10,7 @@ from typing import List, Optional
 import re
 
 from services.email_client.base_client import BaseEmailClient, RawEmail
+from services.email_client import forwarded as fwd
 from utils.config import EMAIL_PROVIDERS
 
 
@@ -105,10 +107,15 @@ class ImapClient(BaseEmailClient):
     def disconnect(self):
         """Disconnect from email server."""
         if self.imap:
+            # close() fails when no mailbox is selected; logout must still run, or the
+            # session lingers and counts against the server's connection limit.
             try:
                 self.imap.close()
+            except Exception:
+                pass
+            try:
                 self.imap.logout()
-            except:
+            except Exception:
                 pass
             finally:
                 self.imap = None
@@ -163,6 +170,7 @@ class ImapClient(BaseEmailClient):
         end_date: date,
         sender_filter: str = "walmart.com",
         subject_hints: Optional[List[str]] = None,
+        sender_subject_hints: Optional[List[str]] = None,
     ) -> List[str]:
         """Search for emails within a date range, robust to forwarded/rewritten senders.
 
@@ -179,6 +187,9 @@ class ImapClient(BaseEmailClient):
           Tier 1 (when subject_hints given) — narrow, subject-based:
             - subject + date              (sender-agnostic — catches forwarded/rewritten)
             - FROM + date + subject hints (specific, when the sender filter is reliable)
+              ``sender_subject_hints`` join only this query: phrases too generic to search
+              mailbox-wide (e.g. Sam's Club's Walmart-platform "Shipped:" / "Arrived:",
+              which would otherwise pull in every Walmart email).
           Tier 2 — sender-only: FROM + date
           Tier 3 — date only (last resort; can_parse filters by sender later)
 
@@ -201,9 +212,10 @@ class ImapClient(BaseEmailClient):
         tiers: List[List[str]] = []
         if subject_hints:
             subject_part = self._build_subject_query(subject_hints)
+            sender_part = self._build_subject_query(list(subject_hints) + list(sender_subject_hints or []))
             tiers.append([
                 f'({date_clause} {subject_part})',
-                f'(FROM "{sender_filter}" {date_clause} {subject_part})',
+                f'(FROM "{sender_filter}" {date_clause} {sender_part})',
             ])
         tiers.append([f'(FROM "{sender_filter}" {date_clause})'])
         tiers.append([f'({date_clause})'])
@@ -269,18 +281,42 @@ class ImapClient(BaseEmailClient):
 
         results: List[RawEmail] = []
         lock = threading.Lock()
+        main_conn_lock = threading.Lock()
         fetched_count = [0]
 
+        def open_worker_connection() -> Optional["ImapClient"]:
+            # Gmail allows ~15 simultaneous sessions per account; another client on the
+            # same mailbox (or sessions the server hasn't reaped yet) can push a worker
+            # over. Back off and retry instead of giving up on the chunk.
+            for attempt, delay in enumerate((0, 1.5, 3, 6)):
+                if delay:
+                    time.sleep(delay)
+                conn = ImapClient(
+                    self.email, self.app_password, self.provider_key,
+                    host=self.host, port=self.port, use_ssl=self.use_ssl,
+                )
+                if conn.connect():
+                    return conn
+            return None
+
         def fetch_chunk(chunk_uids: List[str]) -> List[RawEmail]:
-            conn = ImapClient(
-                self.email, self.app_password, self.provider_key,
-                host=self.host, port=self.port, use_ssl=self.use_ssl,
-            )
-            if not conn.connect():
-                return []
+            conn = open_worker_connection()
+            uid_set = ",".join(str(u) for u in chunk_uids)
+            if conn is None:
+                # Last resort: fetch this chunk over the main connection (serialized), so
+                # a refused login never silently drops a slice of the mailbox.
+                print(f"Parallel fetch: worker connection refused; fetching {len(chunk_uids)} emails on the main connection")
+                try:
+                    with main_conn_lock:
+                        status, msg_data = self.imap.fetch(uid_set.encode(), "(RFC822)")
+                except Exception as e:
+                    print(f"Parallel fetch fallback error: {e}")
+                    return []
+            else:
+                status, msg_data = None, None
             try:
-                uid_set = ",".join(str(u) for u in chunk_uids)
-                status, msg_data = conn.imap.fetch(uid_set.encode(), "(RFC822)")
+                if conn is not None:
+                    status, msg_data = conn.imap.fetch(uid_set.encode(), "(RFC822)")
                 if status != "OK" or not msg_data:
                     return []
 
@@ -309,7 +345,8 @@ class ImapClient(BaseEmailClient):
                 print(f"Parallel fetch error: {e}")
                 return []
             finally:
-                conn.disconnect()
+                if conn is not None:
+                    conn.disconnect()
 
         with ThreadPoolExecutor(max_workers=len(chunks)) as executor:
             futures = [executor.submit(fetch_chunk, chunk) for chunk in chunks]
@@ -326,6 +363,7 @@ class ImapClient(BaseEmailClient):
         progress_callback=None,
         subject_filter=None,
         subject_hints: Optional[List[str]] = None,
+        sender_subject_hints: Optional[List[str]] = None,
     ) -> List[RawEmail]:
         """Search and fetch all emails in date range using batch IMAP requests.
 
@@ -333,7 +371,8 @@ class ImapClient(BaseEmailClient):
         This is faster than fetching headers manually — the server does it for free.
         """
         uids = self.search_emails(
-            start_date, end_date, sender_filter, subject_hints=subject_hints
+            start_date, end_date, sender_filter, subject_hints=subject_hints,
+            sender_subject_hints=sender_subject_hints,
         )
         if not uids:
             return []
@@ -380,14 +419,29 @@ class ImapClient(BaseEmailClient):
                 except Exception:
                     pass
 
-            return RawEmail(
+            raw = RawEmail(
                 uid=uid,
                 subject=subject,
                 sender=sender,
                 date=email_date,
                 body_html=body_html,
                 body_text=body_text,
+                sent_at=fwd.header_datetime_utc(msg.get("Date", "")),
             )
+            # A forwarded store email ("Fwd: Your Costco.com order …") is read as the
+            # original: its sender, subject and send time come from the innermost
+            # forwarded header block, so parsers and status ordering work unchanged.
+            original = fwd.unwrap(subject, body_html, body_text)
+            if original:
+                orig_sender, orig_subject, sent_utc, sent_local = original
+                raw.sender = orig_sender
+                raw.subject = orig_subject
+                raw.forwarded = True
+                if sent_utc:
+                    raw.sent_at = sent_utc
+                if sent_local:
+                    raw.date = sent_local
+            return raw
         except Exception as e:
             print(f"Parse error for UID {uid}: {e}")
             return None

@@ -14,6 +14,7 @@ from services.parsers.target_parser import TargetParser
 from services.parsers.pokemon_parser import PokemonParser
 from services.parsers.bestbuy_parser import BestBuyParser
 from services.parsers.costco_parser import CostcoParser
+from services.parsers.samsclub_parser import SamsClubParser
 from services.database.models import (
     Order, Item, Scan, get_order_statistics, get_store_breakdown,
 )
@@ -48,6 +49,11 @@ _STORE_PARSERS = {
     "Best Buy": {
         "parser": BestBuyParser,
         "subject_hints": BestBuyParser.SUBJECT_HINTS,
+    },
+    "Sam's Club": {
+        "parser": SamsClubParser,
+        "subject_hints": SamsClubParser.SUBJECT_HINTS,
+        "sender_subject_hints": SamsClubParser.SENDER_SUBJECT_HINTS,
     },
     "Costco": {
         "parser": CostcoParser,
@@ -190,8 +196,17 @@ class _StoreContext:
               progress=overall)
 
 
-def _uid_key(em) -> int:
-    return int(em.uid) if str(em.uid).isdigit() else 0
+def _uid_key(em):
+    """Processing order for an order's emails: when they were *sent*, then mailbox order.
+
+    Mailbox (UID) order alone breaks for forwarded mail — a batch of forwards arrives at
+    once in arbitrary order, so a cancellation can land before the confirmation it cancels
+    (and be dropped, since there's no order yet to cancel)."""
+    uid = int(em.uid) if str(em.uid).isdigit() else 0
+    sent = getattr(em, 'sent_at', None)
+    if sent is None and getattr(em, 'date', None):
+        sent = datetime.combine(em.date, datetime.min.time())
+    return (sent.timestamp() if sent else float('inf'), uid)
 
 
 def _run_scan(scan_id: str):
@@ -260,6 +275,7 @@ def _scan_store(ctx: _StoreContext, client, start: date, end: date) -> int:
     store_info = _STORE_PARSERS[ctx.store]
     parser = store_info["parser"]()
     subject_hints = store_info.get("subject_hints")
+    sender_subject_hints = store_info.get("sender_subject_hints")
     sender_filter = STORE_CONFIGS[ctx.store]["sender_filter"]
     email_cache = {}
 
@@ -271,6 +287,7 @@ def _scan_store(ctx: _StoreContext, client, start: date, end: date) -> int:
         start, end_inclusive,
         sender_filter=sender_filter,
         subject_hints=subject_hints,
+        sender_subject_hints=sender_subject_hints,
         progress_callback=lambda c, t: ctx.emit("fetching", c, t, f"Downloading emails ({c}/{t})"),
     )
     # Parallel fetch returns chunks in completion order; process in mailbox (arrival)
@@ -293,13 +310,14 @@ def _scan_store(ctx: _StoreContext, client, start: date, end: date) -> int:
 
     orders_found = len(seen_order_numbers)
     ctx.emit("extended", 0, 0, f"Found {orders_found} orders · checking statuses")
-    _extended_status_search(ctx, client, parser, email_cache, sender_filter, subject_hints)
+    _extended_status_search(ctx, client, parser, email_cache, sender_filter, subject_hints,
+                            sender_subject_hints)
     ctx.emit("updating", 1, 1, f"{orders_found} orders")
     return orders_found
 
 
 def _extended_status_search(ctx: _StoreContext, client, parser, email_cache, sender_filter,
-                            subject_hints=None):
+                            subject_hints=None, sender_subject_hints=None):
     """Search for shipped/delivered/cancelled emails for this store's active orders."""
     active_orders = Order.get_active_orders(ctx.store)
     if not active_orders:
@@ -325,7 +343,8 @@ def _extended_status_search(ctx: _StoreContext, client, parser, email_cache, sen
     try:
         cached_uids = set(email_cache.keys())
         all_uids = client.search_emails(earliest_date, latest_date, sender_filter=sender_filter,
-                                        subject_hints=subject_hints)
+                                        subject_hints=subject_hints,
+                                        sender_subject_hints=sender_subject_hints)
         new_uids = [uid for uid in all_uids if uid not in cached_uids]
 
         if new_uids:
@@ -479,7 +498,10 @@ def _save_parsed_order(parsed, ctx: _StoreContext, uid: str):
             if not existing.items and parsed.items:
                 existing.items = _to_items(parsed.items)
         elif parsed.email_type == 'shipped':
-            existing.shipped_date = parsed.shipped_date
+            # First shipped email wins: later carrier updates (out for delivery, delayed in
+            # transit) are also 'shipped' and must not move the ship date forward.
+            if parsed.shipped_date and not existing.shipped_date:
+                existing.shipped_date = parsed.shipped_date
             if existing.status in ('confirmed', ''):
                 existing.status = 'shipped'
             if parsed.expected_delivery_date:

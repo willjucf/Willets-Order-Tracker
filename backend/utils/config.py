@@ -4,7 +4,7 @@ from pathlib import Path
 
 # Application info
 APP_NAME = "Willet's Order Tracker"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 APP_FULL_NAME = APP_NAME
 
 # GitHub repo for updates
@@ -79,8 +79,11 @@ STORE_CONFIGS = {
         "enabled": True
     },
     "Sam's Club": {
-        "sender_filter": "samsclub.com",
-        "enabled": False
+        # Senders: transaction@info.samsclub.com (legacy), no-reply@transaction.samsclub.com
+        # (current, Walmart's platform), and iCloud rewrites
+        # (transaction_at_info_samsclub_com_...@icloud.com) — all contain "samsclub".
+        "sender_filter": "samsclub",
+        "enabled": True
     },
     "Costco": {
         # Senders: orderstatus@ / order-cancel@ / no-reply@costco.com (legacy),

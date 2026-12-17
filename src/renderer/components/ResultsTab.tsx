@@ -7,6 +7,7 @@ import StatsBar from './StatsBar'
 import StoreBreakdown from './StoreBreakdown'
 import SpendingTable from './SpendingTable'
 import OrdersSection from './OrdersSection'
+import SnapshotView from './SnapshotView'
 import Icon from './ui/Icon'
 import Modal from './ui/Modal'
 import { ALL_STORES } from '../types'
@@ -20,6 +21,9 @@ interface ResultsTabProps {
 }
 
 type SnapshotMode = 'full' | 'breakdown'
+
+/** Items shown in a 'full' snapshot (two columns) */
+const SNAPSHOT_ITEMS = 24
 
 interface PendingSnapshot {
   url: string
@@ -53,7 +57,7 @@ function SnapshotMenu({ onPick, disabled, multiStore }: { onPick: (m: SnapshotMo
         <div className="menu" role="menu" style={{ right: 0, top: 'calc(100% + 6px)' }}>
           <button className="menu-item" role="menuitem" onClick={() => pick('full')}>
             <span className="t">Full results</span>
-            <span className="d">Totals{multiStore ? ', every store' : ''} and your top 25 items</span>
+            <span className="d">Totals{multiStore ? ', every store' : ''} and your top {SNAPSHOT_ITEMS} items</span>
           </button>
           <button className="menu-item" role="menuitem" onClick={() => pick('breakdown')}>
             <span className="t">{multiStore ? 'Store breakdown' : 'Totals only'}</span>
@@ -245,9 +249,9 @@ export default function ResultsTab({ refreshKey, username, backgroundPath }: Res
     top: 0,
     display: 'flex',
     flexDirection: 'column',
-    gap: 14,
+    gap: 20,
     width: `${captureWidthRef.current}px`,
-    padding: withBg ? '48px 56px' : '36px 40px',
+    padding: withBg ? '56px 64px' : '48px 52px',
     ...(bgDataUrlRef.current ? {
       backgroundImage: `url(${bgDataUrlRef.current})`,
       backgroundSize: 'cover',
@@ -335,27 +339,19 @@ export default function ResultsTab({ refreshKey, username, backgroundPath }: Res
           style={captureStyle}
           aria-hidden="true"
         >
-          <div className="transparent-element" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 24, padding: '18px 22px' }}>
-            <div>
-              <div className="muted" style={{ fontSize: 12.5 }}>Willet's Order Tracker</div>
-              <div style={{ fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 600, letterSpacing: '-0.01em', marginTop: 2 }}>
-                {storeFilter || scopeLabel}
-              </div>
-              {rangeLabel && <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>{rangeLabel}</div>}
-            </div>
-            {username && (
-              <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--text-primary)' }}>{username}</div>
-            )}
-          </div>
-
-          {stats && <StatsBar stats={stats} />}
-
-          {multiStore && breakdown && (
-            <StoreBreakdown rows={stores} totals={breakdown.totals} selected={storeFilter} />
-          )}
-
-          {snapshotMode === 'full' && spending.length > 0 && (
-            <SpendingTable items={spending} showStores={multiStore && !storeFilter} limit={25} staticRender />
+          {stats && (
+            <SnapshotView
+              scope={storeFilter || scopeLabel}
+              range={rangeLabel}
+              username={username}
+              stats={stats}
+              stores={multiStore ? stores : undefined}
+              totals={breakdown?.totals}
+              selectedStore={storeFilter}
+              items={snapshotMode === 'full' ? spending.slice(0, SNAPSHOT_ITEMS) : undefined}
+              hiddenItems={snapshotMode === 'full' ? Math.max(0, spending.length - SNAPSHOT_ITEMS) : 0}
+              showItemStores={multiStore && !storeFilter}
+            />
           )}
         </div>,
         document.body,
