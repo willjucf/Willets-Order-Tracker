@@ -15,6 +15,10 @@ class ParsedItem:
     unit_price: float = 0.0
     item_type: str = ""
     image_url: str = ""
+    # Store-specific item identifier (e.g. Costco "Item #"). Optional; used to match
+    # line items across emails whose item *names* differ (Costco's cancellation emails
+    # use short warehouse names like "POKEMON ETB + BOOSTER").
+    sku: str = ""
 
 
 @dataclass
@@ -28,6 +32,9 @@ class ParsedOrder:
     delivered_date: Optional[date] = None
     total_amount: float = 0.0
     items: List[ParsedItem] = None
+    # For email_type == 'cancelled': 'full' cancels the whole order; 'partial' cancels
+    # only the quantities listed in `items` (matched to the order's items by sku).
+    cancel_scope: str = "full"
 
     def __post_init__(self):
         if self.items is None:

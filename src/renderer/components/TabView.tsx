@@ -16,84 +16,54 @@ interface TabViewProps {
   onBackgroundChange: (path: string | null) => void
   username: string
   onUsernameChange: (name: string) => void
-  onRegisterCapture?: (fn: () => void) => void
-  onTabChange?: (tab: string) => void
 }
 
 type Tab = 'results' | 'history' | 'customize'
 
-export default function TabView({ refreshKey, themeCtx, backgroundPath, onBackgroundChange, username, onUsernameChange, onRegisterCapture, onTabChange }: TabViewProps) {
+const TABS: { key: Tab; label: string }[] = [
+  { key: 'results', label: 'Results' },
+  { key: 'history', label: 'History' },
+  { key: 'customize', label: 'Customize' },
+]
+
+export default function TabView({ refreshKey, themeCtx, backgroundPath, onBackgroundChange, username, onUsernameChange }: TabViewProps) {
   const [activeTab, setActiveTab] = useState<Tab>('results')
 
-  const handleTabChange = (tab: Tab) => {
-    setActiveTab(tab)
-    onTabChange?.(tab)
-  }
-
-  const tabs: { key: Tab; label: string }[] = [
-    { key: 'results', label: 'Results' },
-    { key: 'history', label: 'History' },
-    { key: 'customize', label: 'Customize' },
-  ]
-
   return (
-    <div className="panel" style={{
-      display: 'flex',
-      flexDirection: 'column',
-      overflow: 'hidden',
-      height: '100%',
-    }}>
-      {/* App header row: username right (title moved to sidebar) */}
-      <div className="panel-header" style={{
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      <header className="panel-header" style={{
         display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'flex-end',
-        padding: '12px 16px',
-        borderRadius: '16px 16px 0 0',
+        alignItems: 'stretch',
+        justifyContent: 'space-between',
+        height: 46,
+        padding: '0 8px 0 6px',
+        flexShrink: 0,
       }}>
+        <nav className="tabs" role="tablist">
+          {TABS.map(tab => (
+            <button
+              key={tab.key}
+              role="tab"
+              className="tab tab-label"
+              aria-selected={activeTab === tab.key}
+              onClick={() => setActiveTab(tab.key)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
         {username && (
-          <span className="username-display" style={{
-            fontSize: '18px',
-            color: 'var(--text-primary)',
-            fontWeight: '700',
-          }}>
-            {username}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', paddingRight: 8, minWidth: 0 }}>
+            <span className="username-display truncate" style={{ maxWidth: 320 }}>{username}</span>
+          </div>
         )}
-      </div>
+      </header>
 
-      {/* Tab bar */}
-      <div style={{
-        display: 'flex',
-        borderBottom: '1px solid var(--border-color)',
-        padding: '0 16px',
-        alignItems: 'center',
-      }}>
-        {tabs.map(tab => (
-          <button
-            key={tab.key}
-            className="tab-label"
-            onClick={() => handleTabChange(tab.key)}
-            style={{
-              background: 'transparent',
-              color: activeTab === tab.key ? 'var(--accent)' : 'var(--text-secondary)',
-              padding: '12px 24px',
-              fontSize: '14px',
-              fontWeight: activeTab === tab.key ? 'bold' : 'normal',
-              borderBottom: activeTab === tab.key ? '2px solid var(--accent)' : '2px solid transparent',
-              borderRadius: 0,
-              transition: 'all 0.2s',
-            }}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Tab content */}
-      <div style={{ flex: 1, overflow: 'auto', padding: '16px' }}>
-        {activeTab === 'results' && <ResultsTab refreshKey={refreshKey} username={username} backgroundPath={backgroundPath} onRegisterCapture={onRegisterCapture} />}
-        {activeTab === 'history' && <HistoryTab />}
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingTop: 12 }}>
+        {activeTab === 'results' && (
+          <ResultsTab refreshKey={refreshKey} username={username} backgroundPath={backgroundPath} />
+        )}
+        {activeTab === 'history' && <HistoryTab refreshKey={refreshKey} />}
         {activeTab === 'customize' && (
           <ThemesTab
             themeCtx={themeCtx}

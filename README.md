@@ -1,6 +1,6 @@
-# Willet's Order Tracker v1.5
+# Willet's Order Tracker v1.6
 
-Desktop app that scans your email for Pokemon Center, Walmart, Target and Best Buy orders and tracks status, spending, and item stick rates.
+Desktop app that scans your email for Pokemon Center, Walmart, Target, Best Buy and Costco orders and tracks status, spending, and item stick rates.
 
 Works with standard mailboxes (Gmail, Outlook/Hotmail, iCloud, Yahoo, AOL) **and with [AYCD Inbox](https://aycd.io/inbox)** via its built-in IMAP server — so you can point the tracker at one unified inbox that spans all of your synced mail accounts.
 
@@ -22,7 +22,7 @@ npm run dev
 Double-click **`build.bat`** — it handles everything automatically and produces:
 
 ```
-release/Willets Order Tracker Setup 1.5.0.exe
+release/Willets Order Tracker Setup 1.6.0.exe
 ```
 
 Or run it from the terminal:

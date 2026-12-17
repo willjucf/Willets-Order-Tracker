@@ -3,7 +3,7 @@ import asyncio
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import List, Optional, Set, Tuple
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException
 from pydantic import BaseModel
@@ -13,9 +13,15 @@ from services.parsers.walmart_parser import WalmartParser
 from services.parsers.target_parser import TargetParser
 from services.parsers.pokemon_parser import PokemonParser
 from services.parsers.bestbuy_parser import BestBuyParser
-from services.database.models import Order, Item, Scan, get_order_statistics
+from services.parsers.costco_parser import CostcoParser
+from services.database.models import (
+    Order, Item, Scan, get_order_statistics, get_store_breakdown,
+)
 from services.database.db import clear_orders
 from utils.config import EXTENDED_SEARCH_DAYS, STORE_CONFIGS
+
+# Pseudo-store: scan every enabled store over the same date range in one run.
+ALL_STORES = "All stores"
 
 # Parser + subject hints per store
 _STORE_PARSERS = {
@@ -43,6 +49,20 @@ _STORE_PARSERS = {
         "parser": BestBuyParser,
         "subject_hints": BestBuyParser.SUBJECT_HINTS,
     },
+    "Costco": {
+        "parser": CostcoParser,
+        "subject_hints": CostcoParser.SUBJECT_HINTS,
+    },
+}
+
+# Progress weight of each phase within one store's slice of the bar
+_PHASE_SPAN = {
+    "searching": (0.0, 0.02),
+    "fetching": (0.02, 0.35),
+    "parsing": (0.35, 0.5),
+    "extended": (0.5, 0.52),
+    "extended_fetch": (0.52, 0.75),
+    "updating": (0.75, 1.0),
 }
 
 router = APIRouter(tags=["scan"])
@@ -51,10 +71,16 @@ router = APIRouter(tags=["scan"])
 _active_scans = {}
 
 
+def scannable_stores() -> List[str]:
+    """Enabled stores that have a parser, in STORE_CONFIGS order."""
+    return [name for name, cfg in STORE_CONFIGS.items()
+            if cfg.get("enabled") and name in _STORE_PARSERS]
+
+
 class ScanRequest(BaseModel):
     startDate: str  # YYYY-MM-DD
     endDate: str    # YYYY-MM-DD
-    store: str = "Walmart"
+    store: str = "Walmart"  # a store name, or "All stores"
 
 
 class ScanResponse(BaseModel):
@@ -68,30 +94,41 @@ async def start_scan(req: ScanRequest):
     if not client:
         raise HTTPException(status_code=400, detail="Not connected to email")
 
+    if any(s["status"] in ("pending", "running") for s in _active_scans.values()):
+        raise HTTPException(status_code=409, detail="A scan is already running")
+
+    try:
+        start = datetime.strptime(req.startDate, "%Y-%m-%d").date()
+        end = datetime.strptime(req.endDate, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Dates must be YYYY-MM-DD")
+    if start > end:
+        raise HTTPException(status_code=400, detail="Start date is after end date")
+
+    if req.store == ALL_STORES:
+        stores = scannable_stores()
+    else:
+        store_config = STORE_CONFIGS.get(req.store)
+        if not store_config or not store_config.get("enabled") or req.store not in _STORE_PARSERS:
+            raise HTTPException(status_code=400, detail="Store not supported")
+        stores = [req.store]
+
     # Reestablish the IMAP connection if it went stale since the last scan. This lets a
     # repeat scan work without a manual disconnect/reconnect and catches missed email.
     if not client.ensure_connected():
         raise HTTPException(status_code=400, detail="Email connection lost. Please reconnect.")
 
-    store_config = STORE_CONFIGS.get(req.store)
-    if not store_config or not store_config.get("enabled"):
-        raise HTTPException(status_code=400, detail="Store not supported")
-
     scan_id = str(uuid.uuid4())
     _active_scans[scan_id] = {
         "status": "pending",
         "progress": [],
-        "start_date": req.startDate,
-        "end_date": req.endDate,
-        "store": req.store,
-        "sender_filter": store_config["sender_filter"],
+        "start_date": start,
+        "end_date": end,
+        "label": req.store,
+        "stores": stores,
     }
 
-    # Start scan in background
-    asyncio.get_event_loop().run_in_executor(
-        None, _run_scan, scan_id
-    )
-
+    asyncio.get_event_loop().run_in_executor(None, _run_scan, scan_id)
     return ScanResponse(scanId=scan_id)
 
 
@@ -110,15 +147,12 @@ async def scan_websocket(websocket: WebSocket, scan_id: str):
 
     try:
         while True:
-            # Send any new progress messages
             progress = scan_data["progress"]
             while last_index < len(progress):
                 await websocket.send_json(progress[last_index])
                 last_index += 1
 
-            # Check if scan is complete
             if scan_data["status"] in ("complete", "error"):
-                # Send remaining messages
                 while last_index < len(progress):
                     await websocket.send_json(progress[last_index])
                     last_index += 1
@@ -128,76 +162,71 @@ async def scan_websocket(websocket: WebSocket, scan_id: str):
     except WebSocketDisconnect:
         pass
     finally:
-        # Clean up after client disconnects
         if scan_id in _active_scans and _active_scans[scan_id]["status"] in ("complete", "error"):
             del _active_scans[scan_id]
+
+
+class _StoreContext:
+    """Per-store state for one pass of a scan (progress slice + idempotency)."""
+
+    def __init__(self, scan_id: str, store: str, index: int, count: int):
+        self.scan_id = scan_id
+        self.store = store
+        self.index = index
+        self.count = count
+        # (order_number, email uid) pairs whose partial cancellation was already applied.
+        # The extended pass re-parses every cached email, so without this a partial
+        # cancellation would be counted twice.
+        self.applied_partials: Set[Tuple[str, str]] = set()
+
+    def emit(self, phase: str, current: int, total: int, status: str):
+        lo, hi = _PHASE_SPAN.get(phase, (0.0, 0.0))
+        frac = (current / total) if total else (1.0 if phase in ("parsing", "updating") else 0.0)
+        within = lo + (hi - lo) * min(1.0, frac)
+        overall = (self.index + within) / self.count
+        prefix = f"{self.store} · " if self.count > 1 else ""
+        _emit(self.scan_id, phase, current, total, prefix + status,
+              store=self.store, store_index=self.index, store_count=self.count,
+              progress=overall)
+
+
+def _uid_key(em) -> int:
+    return int(em.uid) if str(em.uid).isdigit() else 0
 
 
 def _run_scan(scan_id: str):
     """Run the email scan (runs in thread pool)."""
     scan_data = _active_scans[scan_id]
     scan_data["status"] = "running"
-
-    store = scan_data["store"]
-    store_info = _STORE_PARSERS.get(store)
-    if not store_info:
-        scan_data["status"] = "error"
-        _emit(scan_id, "error", 0, 0, f"No parser for store: {store}")
-        return
-
-    parser = store_info["parser"]()
-    subject_hints = store_info.get("subject_hints")
+    stores: List[str] = scan_data["stores"]
+    start: date = scan_data["start_date"]
+    end: date = scan_data["end_date"]
     client = get_email_client()
-    email_cache = {}
 
     try:
-        start = datetime.strptime(scan_data["start_date"], "%Y-%m-%d").date()
-        end = datetime.strptime(scan_data["end_date"], "%Y-%m-%d").date()
-        sender_filter = scan_data["sender_filter"]
-
-        # Add one day to end date to make it inclusive
-        end_inclusive = end + timedelta(days=1)
-
-        # Clear previous results
         clear_orders()
+        failures = []
+        found_total = 0
 
-        _emit(scan_id, "searching", 0, 0, f"Searching {store} emails...")
-        emails = client.search_and_fetch(
-            start, end_inclusive,
-            sender_filter=sender_filter,
-            subject_hints=subject_hints,
-            progress_callback=lambda c, t: _emit(scan_id, "fetching", c, t, f"Downloading emails ({c}/{t})...")
-        )
+        for index, store in enumerate(stores):
+            ctx = _StoreContext(scan_id, store, index, len(stores))
+            try:
+                found_total += _scan_store(ctx, client, start, end)
+            except Exception as e:  # one store failing shouldn't sink an all-stores scan
+                print(f"Scan error for {store}: {e}")
+                failures.append(store)
+                if len(stores) == 1:
+                    raise
+                # The connection may be what failed; try to recover for the next store.
+                try:
+                    client.ensure_connected()
+                except Exception:
+                    pass
 
-        # Cache emails
-        for em in emails:
-            email_cache[em.uid] = em
-
-        # Parse all emails in parallel (parser has no shared mutable state)
-        total_emails = len(emails)
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            parsed_results = list(executor.map(parser.parse, emails))
-
-        # Save to DB sequentially (SQLite writes are serialized)
-        seen_order_numbers = set()
-        for i, parsed in enumerate(parsed_results):
-            if parsed:
-                _save_parsed_order(parsed)
-                seen_order_numbers.add(parsed.order_number)
-            if i % 5 == 0 or i == total_emails - 1:
-                _emit(scan_id, "parsing", i + 1, total_emails, f"Parsing email {i+1}/{total_emails}")
-
-        orders_found = len(seen_order_numbers)
-        _emit(scan_id, "extended", 0, 0, f"Found {orders_found} orders. Checking statuses...")
-
-        # Phase 2: Extended search
-        _extended_status_search(scan_id, client, parser, email_cache, sender_filter, subject_hints)
-
-        # Phase 3: Reconcile statuses against recorded dates (deterministic,
-        # independent of which emails this scan happened to fetch)
+        # Reconcile statuses against recorded dates (deterministic, independent of which
+        # emails this scan happened to fetch)
         _reconcile_order_statuses()
 
-        # Save scan history
         stats = get_order_statistics()
         scan = Scan(
             email_used=get_connected_email(),
@@ -208,14 +237,17 @@ def _run_scan(scan_id: str):
             total_cancelled=stats['cancelled'],
             total_shipped=stats['shipped'],
             total_delivered=stats['delivered'],
-            total_spent=stats['total_spent']
+            total_spent=stats['total_spent'],
+            store=scan_data["label"],
+            store_breakdown=get_store_breakdown(),
         )
         scan.save()
-
-        # Save scan items for history detail
         _save_scan_items(scan.id)
 
-        _emit(scan_id, "complete", 1, 1, f"Scan complete! Found {orders_found} orders")
+        msg = f"Scan complete · {stats['total_orders']} orders"
+        if failures:
+            msg += f" ({', '.join(failures)} failed)"
+        _emit(scan_id, "complete", 1, 1, msg, progress=1.0)
         scan_data["status"] = "complete"
 
     except Exception as e:
@@ -223,9 +255,53 @@ def _run_scan(scan_id: str):
         scan_data["status"] = "error"
 
 
-def _extended_status_search(scan_id, client, parser, email_cache, sender_filter, subject_hints=None):
-    """Search for shipped/delivered emails for active orders."""
-    active_orders = Order.get_active_orders()
+def _scan_store(ctx: _StoreContext, client, start: date, end: date) -> int:
+    """Search, fetch, parse and save one store's orders. Returns orders found."""
+    store_info = _STORE_PARSERS[ctx.store]
+    parser = store_info["parser"]()
+    subject_hints = store_info.get("subject_hints")
+    sender_filter = STORE_CONFIGS[ctx.store]["sender_filter"]
+    email_cache = {}
+
+    # Add one day to end date to make it inclusive
+    end_inclusive = end + timedelta(days=1)
+
+    ctx.emit("searching", 0, 0, "Searching emails…")
+    emails = client.search_and_fetch(
+        start, end_inclusive,
+        sender_filter=sender_filter,
+        subject_hints=subject_hints,
+        progress_callback=lambda c, t: ctx.emit("fetching", c, t, f"Downloading emails ({c}/{t})"),
+    )
+    # Parallel fetch returns chunks in completion order; process in mailbox (arrival)
+    # order so a confirmation is saved before the shipped/cancelled mail that follows it.
+    emails.sort(key=_uid_key)
+    for em in emails:
+        email_cache[em.uid] = em
+
+    total_emails = len(emails)
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        parsed_results = list(executor.map(parser.parse, emails))
+
+    seen_order_numbers = set()
+    for i, (em, parsed) in enumerate(zip(emails, parsed_results)):
+        if parsed:
+            _save_parsed_order(parsed, ctx, em.uid)
+            seen_order_numbers.add(parsed.order_number)
+        if i % 5 == 0 or i == total_emails - 1:
+            ctx.emit("parsing", i + 1, total_emails, f"Parsing email {i + 1}/{total_emails}")
+
+    orders_found = len(seen_order_numbers)
+    ctx.emit("extended", 0, 0, f"Found {orders_found} orders · checking statuses")
+    _extended_status_search(ctx, client, parser, email_cache, sender_filter, subject_hints)
+    ctx.emit("updating", 1, 1, f"{orders_found} orders")
+    return orders_found
+
+
+def _extended_status_search(ctx: _StoreContext, client, parser, email_cache, sender_filter,
+                            subject_hints=None):
+    """Search for shipped/delivered/cancelled emails for this store's active orders."""
+    active_orders = Order.get_active_orders(ctx.store)
     if not active_orders:
         return
 
@@ -244,7 +320,7 @@ def _extended_status_search(scan_id, client, parser, email_cache, sender_filter,
     if earliest_date is None:
         return
 
-    _emit(scan_id, "extended", 0, 0, "Searching extended date range...")
+    ctx.emit("extended", 0, 0, "Searching extended date range…")
 
     try:
         cached_uids = set(email_cache.keys())
@@ -252,56 +328,108 @@ def _extended_status_search(scan_id, client, parser, email_cache, sender_filter,
                                         subject_hints=subject_hints)
         new_uids = [uid for uid in all_uids if uid not in cached_uids]
 
-        total_new = len(new_uids)
-        if total_new > 0:
+        if new_uids:
             fetched = client.fetch_emails_batch(
                 new_uids,
-                progress_callback=lambda c, t: _emit(scan_id, "extended_fetch", c, t, f"Fetching extended {c}/{t}")
+                progress_callback=lambda c, t: ctx.emit("extended_fetch", c, t, f"Fetching extended {c}/{t}")
             )
             for em in fetched:
                 email_cache[em.uid] = em
 
-        order_numbers = {order.order_number: order for order in active_orders}
-        cached_emails = list(email_cache.values())
+        active_numbers = {order.order_number for order in active_orders}
+        cached_emails = sorted(email_cache.values(), key=_uid_key)
         total_cached = len(cached_emails)
 
-        # Parse extended emails in parallel
         with ThreadPoolExecutor(max_workers=8) as executor:
             ext_parsed = list(executor.map(parser.parse, cached_emails))
 
-        for i, parsed in enumerate(ext_parsed):
-            if parsed and parsed.order_number in order_numbers:
-                order = order_numbers[parsed.order_number]
-                if parsed.email_type == 'shipped' and not order.shipped_date:
-                    order.shipped_date = parsed.shipped_date
-                    # Don't downgrade an already delivered/cancelled order back to shipped
-                    if order.status not in ('delivered', 'cancelled'):
-                        order.status = 'shipped'
-                    if parsed.expected_delivery_date:
-                        order.expected_delivery_date = parsed.expected_delivery_date
-                    order.save()
-                elif parsed.email_type == 'delivered' and order.status != 'cancelled':
-                    # Self-heal: a delivered email always wins over shipped,
-                    # even if delivered_date was already recorded (repairs orders
-                    # whose status got clobbered back to 'shipped' by a later
-                    # shipped email during a previous scan).
-                    changed = False
-                    if not order.delivered_date:
-                        order.delivered_date = parsed.delivered_date
-                        changed = True
-                    if order.status != 'delivered':
-                        order.status = 'delivered'
-                        changed = True
-                    if changed:
-                        order.save()
-                elif parsed.email_type == 'cancelled' and order.status != 'cancelled':
-                    order.status = 'cancelled'
-                    order.save()
+        for i, (em, parsed) in enumerate(zip(cached_emails, ext_parsed)):
+            if parsed and parsed.order_number in active_numbers:
+                # Reload: an earlier email in this loop may have changed the order.
+                order = Order.get_by_order_number(parsed.order_number)
+                if order:
+                    _apply_extended_update(order, parsed, ctx, em.uid)
             if i % 5 == 0 or i == total_cached - 1:
-                _emit(scan_id, "updating", i + 1, total_cached, f"Updating statuses {i+1}/{total_cached}")
+                ctx.emit("updating", i + 1, total_cached, f"Updating statuses {i + 1}/{total_cached}")
 
     except Exception as e:
-        print(f"Error in extended search: {e}")
+        print(f"Error in extended search ({ctx.store}): {e}")
+
+
+def _apply_extended_update(order: Order, parsed, ctx: _StoreContext, uid: str):
+    """Apply a status email found by the extended search to an active order."""
+    if parsed.email_type == 'shipped' and not order.shipped_date:
+        order.shipped_date = parsed.shipped_date
+        # Don't downgrade an already delivered/cancelled order back to shipped
+        if order.status not in ('delivered', 'cancelled'):
+            order.status = 'shipped'
+        if parsed.expected_delivery_date:
+            order.expected_delivery_date = parsed.expected_delivery_date
+        order.save()
+    elif parsed.email_type == 'delivered' and order.status != 'cancelled':
+        # Self-heal: a delivered email always wins over shipped, even if delivered_date
+        # was already recorded (repairs orders whose status got clobbered back to
+        # 'shipped' by a later shipped email during a previous scan).
+        changed = False
+        if not order.delivered_date:
+            order.delivered_date = parsed.delivered_date
+            changed = True
+        if order.status != 'delivered':
+            order.status = 'delivered'
+            changed = True
+        if changed:
+            order.save()
+    elif parsed.email_type == 'cancelled' and order.status != 'cancelled':
+        if parsed.cancel_scope == 'partial':
+            if _apply_partial_cancel(order, parsed, ctx, uid):
+                order.save()
+        else:
+            order.status = 'cancelled'
+            order.save()
+
+
+def _apply_partial_cancel(order: Order, parsed, ctx: _StoreContext, uid: str) -> bool:
+    """Cancel only the quantities listed in a partial-cancellation email.
+
+    Items are matched by sku. The order total is scaled by the remaining share of the
+    item subtotal (tax is proportional, shipping on these orders is $0), so spend reflects
+    what's actually charged. If nothing is left the order becomes fully cancelled.
+    Returns True if the order changed.
+    """
+    key = (order.order_number, str(uid))
+    if key in ctx.applied_partials:
+        return False
+
+    by_sku = {it.sku: it for it in order.items if it.sku}
+    if not parsed.items or not by_sku:
+        return False
+
+    def active_subtotal() -> float:
+        return sum(it.unit_price * it.active_quantity for it in order.items)
+
+    before = active_subtotal()
+    changed = False
+    for cancelled in parsed.items:
+        item = by_sku.get(cancelled.sku)
+        if not item:
+            continue
+        new_qty = min(item.quantity, (item.cancelled_quantity or 0) + cancelled.quantity)
+        if new_qty != item.cancelled_quantity:
+            item.cancelled_quantity = new_qty
+            changed = True
+    if not changed:
+        return False
+    ctx.applied_partials.add(key)
+
+    if all(it.active_quantity == 0 for it in order.items):
+        # Everything was cancelled piecemeal: record it as a whole-order cancellation
+        # (status carries it; per-item counters reset so units aren't double-counted).
+        for it in order.items:
+            it.cancelled_quantity = 0
+        order.status = 'cancelled'
+    elif before > 0 and order.total_amount:
+        order.total_amount = round(order.total_amount * active_subtotal() / before, 2)
+    return True
 
 
 def _reconcile_order_statuses():
@@ -326,11 +454,21 @@ def _reconcile_order_statuses():
             order.save()
 
 
-def _save_parsed_order(parsed):
+def _to_items(parsed_items) -> List[Item]:
+    return [
+        Item(name=item.name, quantity=item.quantity, unit_price=item.unit_price,
+             item_type=item.item_type, image_url=item.image_url, sku=item.sku)
+        for item in parsed_items
+    ]
+
+
+def _save_parsed_order(parsed, ctx: _StoreContext, uid: str):
     """Save parsed order to database."""
     existing = Order.get_by_order_number(parsed.order_number)
 
     if existing:
+        if not existing.store:
+            existing.store = ctx.store
         if parsed.email_type == 'confirmation':
             if not existing.order_date and parsed.order_date:
                 existing.order_date = parsed.order_date
@@ -339,11 +477,7 @@ def _save_parsed_order(parsed):
             if parsed.total_amount and parsed.total_amount > existing.total_amount:
                 existing.total_amount = parsed.total_amount
             if not existing.items and parsed.items:
-                existing.items = [
-                    Item(name=item.name, quantity=item.quantity, unit_price=item.unit_price,
-                         item_type=item.item_type, image_url=item.image_url)
-                    for item in parsed.items
-                ]
+                existing.items = _to_items(parsed.items)
         elif parsed.email_type == 'shipped':
             existing.shipped_date = parsed.shipped_date
             if existing.status in ('confirmed', ''):
@@ -360,9 +494,13 @@ def _save_parsed_order(parsed):
             if parsed.total_amount and existing.total_amount == 0:
                 existing.total_amount = parsed.total_amount
         elif parsed.email_type == 'cancelled':
-            existing.status = 'cancelled'
-            if parsed.total_amount and existing.total_amount == 0:
-                existing.total_amount = parsed.total_amount
+            if parsed.cancel_scope == 'partial':
+                if existing.status != 'cancelled':
+                    _apply_partial_cancel(existing, parsed, ctx, uid)
+            else:
+                existing.status = 'cancelled'
+                if parsed.total_amount and existing.total_amount == 0:
+                    existing.total_amount = parsed.total_amount
         existing.save()
     else:
         if parsed.email_type != 'confirmation':
@@ -376,11 +514,8 @@ def _save_parsed_order(parsed):
             delivered_date=parsed.delivered_date,
             total_amount=parsed.total_amount,
             status='confirmed',
-            items=[
-                Item(name=item.name, quantity=item.quantity, unit_price=item.unit_price,
-                     item_type=item.item_type, image_url=item.image_url)
-                for item in parsed.items
-            ] if parsed.items else []
+            store=ctx.store,
+            items=_to_items(parsed.items) if parsed.items else [],
         )
         order.save()
 
@@ -407,12 +542,14 @@ def _save_scan_items(scan_id: int):
             ))
 
 
-def _emit(scan_id: str, phase: str, current: int, total: int, status: str):
+def _emit(scan_id: str, phase: str, current: int, total: int, status: str, **extra):
     """Emit a progress message for a scan."""
     if scan_id in _active_scans:
-        _active_scans[scan_id]["progress"].append({
+        msg = {
             "phase": phase,
             "current": current,
             "total": total,
             "status": status,
-        })
+        }
+        msg.update({k: v for k, v in extra.items() if v is not None})
+        _active_scans[scan_id]["progress"].append(msg)

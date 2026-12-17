@@ -1,41 +1,58 @@
 import React, { useState } from 'react'
 import { api } from '../hooks/useApi'
 import type { Order } from '../types'
+import { fmtCount, fmtDay, fmtMoney } from '../utils/format'
+import { STATUS_META } from './StatsBar'
+import Icon from './ui/Icon'
+import Modal from './ui/Modal'
 
 interface OrdersSectionProps {
   orders: Order[]
-  forceExpanded?: boolean
+  showStore?: boolean
   // Called after an order is deleted so the parent can refresh stats/spending/orders.
   onOrderDeleted?: () => void
 }
 
-const STATUS_COLORS: Record<string, string> = {
-  confirmed: 'var(--stat-confirmed)',
-  shipped: 'var(--stat-shipped)',
-  delivered: 'var(--stat-delivered)',
-  cancelled: 'var(--stat-cancelled)',
+const PAGE = 10
+
+export function StatusLabel({ status }: { status: string }) {
+  const meta = STATUS_META.find(s => s.key === status)
+  return (
+    <span className="status">
+      <span className="dot" style={{ color: meta?.color ?? 'var(--text-muted)' }} />
+      <span>{meta?.label ?? status}</span>
+    </span>
+  )
 }
 
-export default function OrdersSection({ orders, forceExpanded, onOrderDeleted }: OrdersSectionProps) {
-  const [expanded, setExpanded] = useState(false)
+function timeline(o: Order): string {
+  if (o.status === 'cancelled') return 'Cancelled'
+  if (o.deliveredDate) return `Delivered ${fmtDay(o.deliveredDate)}`
+  const parts: string[] = []
+  if (o.shippedDate) parts.push(`Shipped ${fmtDay(o.shippedDate)}`)
+  if (o.expectedDeliveryDate) parts.push(`Est. ${fmtDay(o.expectedDeliveryDate)}`)
+  return parts.join(' · ') || '—'
+}
+
+function itemSummary(o: Order): string {
+  const items = o.items ?? []
+  if (!items.length) return '—'
+  const first = items[0]
+  const qty = first.quantity > 1 ? `${first.quantity}× ` : ''
+  return items.length > 1 ? `${qty}${first.name} +${items.length - 1} more` : `${qty}${first.name}`
+}
+
+export default function OrdersSection({ orders, showStore, onOrderDeleted }: OrdersSectionProps) {
+  const [shown, setShown] = useState(PAGE)
   const [showOrderNumbers, setShowOrderNumbers] = useState(true)
+  const [open, setOpen] = useState<string | null>(null)
   // Order awaiting delete confirmation (drives the modal); null when closed.
   const [confirmOrder, setConfirmOrder] = useState<Order | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
-  const displayOrders = (expanded || forceExpanded) ? orders : orders.slice(0, 3)
-
-  const askDelete = (order: Order) => {
-    setDeleteError(null)
-    setConfirmOrder(order)
-  }
-
-  const closeConfirm = () => {
-    if (deleting) return
-    setConfirmOrder(null)
-    setDeleteError(null)
-  }
+  const visible = orders.slice(0, shown)
+  const colCount = showStore ? 8 : 7
 
   const confirmDelete = async () => {
     if (!confirmOrder) return
@@ -52,198 +69,142 @@ export default function OrdersSection({ orders, forceExpanded, onOrderDeleted }:
     }
   }
 
+  const masked = (n: string) => (showOrderNumbers ? n : '•'.repeat(Math.min(n.length, 12)))
+
   return (
-    <div>
-      <div style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'flex-start',
-        marginBottom: '12px',
-      }}>
+    <div className="transparent-element">
+      <div className="card-head">
         <div>
-          <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: 'var(--text-primary)' }}>
-            Orders ({orders.length})
-          </h3>
-          <button
-            onClick={() => setShowOrderNumbers(!showOrderNumbers)}
-            style={{
-              background: 'transparent',
-              color: 'var(--text-secondary)',
-              fontSize: '12px',
-              padding: '2px 0',
-              fontWeight: 'normal',
-            }}
-          >
-            {showOrderNumbers ? 'Hide #' : 'Show #'}
-          </button>
+          <div className="h-section">Orders</div>
+          <div className="sub">{fmtCount(orders.length)} orders · newest first</div>
         </div>
-        {orders.length > 3 && (
-          <button
-            onClick={() => setExpanded(!expanded)}
-            style={{
-              background: 'transparent',
-              color: 'var(--accent)',
-              fontSize: '13px',
-              padding: '4px 12px',
-            }}
-          >
-            {expanded ? 'Show Less' : `Show All (${orders.length})`}
-          </button>
-        )}
+        <button className="btn btn-ghost btn-sm" onClick={() => setShowOrderNumbers(v => !v)}>
+          <Icon name={showOrderNumbers ? 'eye-off' : 'eye'} size={14} />
+          {showOrderNumbers ? 'Hide order numbers' : 'Show order numbers'}
+        </button>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-        {displayOrders.map((order, i) => (
-          <div
-            key={order.orderNumber}
-            className="slide-up transparent-element"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '16px',
-              padding: '10px 16px',
-              borderRadius: '12px',
-              borderLeft: `4px solid ${STATUS_COLORS[order.status] || 'var(--text-muted)'}`,
-              animationDelay: `${i * 0.05}s`,
-            }}
-          >
-            {/* Order number */}
-            <div style={{ minWidth: '160px' }}>
-              <div style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                {showOrderNumbers ? `#${order.orderNumber}` : '#••••••••••••'}
-              </div>
-              <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                {order.orderDate || 'No date'}
-              </div>
-            </div>
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th style={{ width: 118 }}>Status</th>
+            <th>Order</th>
+            {showStore && <th>Store</th>}
+            <th>Items</th>
+            <th style={{ width: 90 }}>Placed</th>
+            <th>Progress</th>
+            <th className="r" style={{ width: 96 }}>Total</th>
+            <th style={{ width: 44 }} aria-label="Actions" />
+          </tr>
+        </thead>
+        <tbody>
+          {visible.map(order => {
+            const isOpen = open === order.orderNumber
+            const cancelled = order.status === 'cancelled'
+            return (
+              <React.Fragment key={order.orderNumber}>
+                <tr className="clickable" onClick={() => setOpen(isOpen ? null : order.orderNumber)} aria-expanded={isOpen}>
+                  <td><StatusLabel status={order.status} /></td>
+                  <td>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <Icon name={isOpen ? 'chevron-down' : 'chevron-right'} size={14} style={{ color: 'var(--text-muted)' }} />
+                      <span className="mono">{masked(order.orderNumber)}</span>
+                    </span>
+                  </td>
+                  {showStore && <td className="muted" style={{ whiteSpace: 'nowrap' }}>{order.store ?? 'Unlabeled'}</td>}
+                  <td style={{ maxWidth: 280 }}>
+                    <div className="truncate" title={itemSummary(order)}>{itemSummary(order)}</div>
+                  </td>
+                  <td className="muted num" style={{ whiteSpace: 'nowrap' }}>{fmtDay(order.orderDate)}</td>
+                  <td className="muted" style={{ whiteSpace: 'nowrap' }}>{timeline(order)}</td>
+                  <td className="r strong" style={cancelled ? { color: 'var(--text-muted)', textDecoration: 'line-through' } : undefined}>
+                    {fmtMoney(order.totalAmount)}
+                  </td>
+                  <td className="r" style={{ paddingLeft: 0 }}>
+                    <button
+                      className="btn btn-icon danger"
+                      onClick={e => { e.stopPropagation(); setDeleteError(null); setConfirmOrder(order) }}
+                      title="Remove from tracker"
+                      aria-label={`Remove order ${order.orderNumber}`}
+                    >
+                      <Icon name="trash" size={15} />
+                    </button>
+                  </td>
+                </tr>
+                {isOpen && (
+                  <tr>
+                    <td colSpan={colCount} style={{ background: 'var(--fill-subtle)', padding: '10px 18px 12px 44px' }}>
+                      {(order.items ?? []).length === 0 ? (
+                        <span className="muted">No line items were found in this order's emails.</span>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {(order.items ?? []).map((it, idx) => {
+                            const cancelledQty = it.cancelledQuantity ?? 0
+                            return (
+                              <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 12.5 }}>
+                                <span className="num muted" style={{ minWidth: 28 }}>{it.quantity}×</span>
+                                <span className="truncate" style={{ flex: 1 }}>{it.name}</span>
+                                {cancelledQty > 0 && (
+                                  <span className="tag" style={{ color: 'var(--danger)' }}>
+                                    {cancelledQty} cancelled
+                                  </span>
+                                )}
+                                {it.sku && <span className="faint mono">#{it.sku}</span>}
+                                <span className="num muted" style={{ minWidth: 80, textAlign: 'right' }}>
+                                  {it.unitPrice ? `${fmtMoney(it.unitPrice)} ea` : ''}
+                                </span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </React.Fragment>
+            )
+          })}
+        </tbody>
+      </table>
 
-            {/* Status */}
-            <div style={{
-              fontSize: '12px',
-              fontWeight: 'bold',
-              color: STATUS_COLORS[order.status] || 'var(--text-muted)',
-              textTransform: 'capitalize',
-              minWidth: '80px',
-            }}>
-              {order.status}
-            </div>
-
-            {/* Dates */}
-            <div style={{ flex: 1, fontSize: '11px', color: 'var(--text-secondary)' }}>
-              {order.shippedDate && <span>Shipped: {order.shippedDate} </span>}
-              {order.deliveredDate && <span>Delivered: {order.deliveredDate} </span>}
-              {order.expectedDeliveryDate && !order.deliveredDate && (
-                <span>Expected: {order.expectedDeliveryDate}</span>
-              )}
-            </div>
-
-            {/* Amount */}
-            <div style={{
-              fontSize: '14px',
-              fontWeight: 'bold',
-              color: order.status === 'cancelled' ? 'var(--danger)' : 'var(--text-primary)',
-              minWidth: '80px',
-              textAlign: 'right',
-            }}>
-              ${order.totalAmount.toFixed(2)}
-            </div>
-
-            {/* Delete */}
-            <button
-              onClick={() => askDelete(order)}
-              title="Delete this order from the tracker"
-              style={{
-                background: 'transparent',
-                color: 'var(--text-muted)',
-                fontSize: '16px',
-                lineHeight: 1,
-                padding: '4px 6px',
-                cursor: 'pointer',
-              }}
-              onMouseEnter={e => { e.currentTarget.style.color = 'var(--danger)' }}
-              onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)' }}
-            >
-              🗑
+      {orders.length > PAGE && (
+        <div style={{ display: 'flex', gap: 16, padding: '10px 18px 14px', borderTop: '1px solid var(--hairline)' }}>
+          {shown < orders.length && (
+            <button className="link-btn" onClick={() => setShown(s => s + 25)}>
+              Show {fmtCount(Math.min(25, orders.length - shown))} more
             </button>
-          </div>
-        ))}
-      </div>
+          )}
+          {orders.length - shown > 25 && (
+            <button className="link-btn" onClick={() => setShown(orders.length)}>
+              Show all {fmtCount(orders.length)}
+            </button>
+          )}
+          {shown >= orders.length && (
+            <button className="link-btn" onClick={() => setShown(PAGE)}>Show fewer</button>
+          )}
+        </div>
+      )}
 
       {confirmOrder && (
-        <div
-          onClick={closeConfirm}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.6)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-          }}
+        <Modal
+          title="Remove this order?"
+          subtitle={`${confirmOrder.store ? `${confirmOrder.store} · ` : ''}#${confirmOrder.orderNumber} · ${fmtMoney(confirmOrder.totalAmount)}`}
+          onClose={() => setConfirmOrder(null)}
+          locked={deleting}
+          width={400}
+          footer={<>
+            <button className="btn btn-secondary" onClick={() => setConfirmOrder(null)} disabled={deleting}>Cancel</button>
+            <button className="btn btn-danger" onClick={confirmDelete} disabled={deleting}>
+              {deleting ? 'Removing…' : 'Remove order'}
+            </button>
+          </>}
         >
-          <div
-            onClick={e => e.stopPropagation()}
-            style={{
-              backgroundColor: 'var(--bg-card)',
-              borderRadius: '16px',
-              padding: '32px 36px',
-              maxWidth: '380px',
-              width: '90%',
-              textAlign: 'center',
-              boxShadow: '0 20px 60px rgba(0, 0, 0, 0.4)',
-            }}
-          >
-            <div style={{ fontSize: '36px', marginBottom: '14px' }}>🗑️</div>
-            <div style={{ fontSize: '16px', fontWeight: 'bold', color: 'var(--text-primary)', marginBottom: '8px' }}>
-              Delete this order?
-            </div>
-            <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-              #{confirmOrder.orderNumber} · ${confirmOrder.totalAmount.toFixed(2)}
-            </div>
-            <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '28px' }}>
-              It'll be removed from the tracker, including spending and the item breakdown.
-            </div>
-
-            {deleteError && (
-              <div style={{ fontSize: '12px', color: 'var(--danger)', marginBottom: '16px' }}>
-                {deleteError}
-              </div>
-            )}
-
-            <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
-              <button
-                onClick={confirmDelete}
-                disabled={deleting}
-                style={{
-                  backgroundColor: 'var(--danger)',
-                  color: '#fff',
-                  fontWeight: 'bold',
-                  minWidth: '90px',
-                  padding: '8px 20px',
-                  opacity: deleting ? 0.6 : 1,
-                  cursor: deleting ? 'default' : 'pointer',
-                }}
-              >
-                {deleting ? 'Deleting…' : 'Delete'}
-              </button>
-              <button
-                onClick={closeConfirm}
-                disabled={deleting}
-                style={{
-                  backgroundColor: 'var(--bg-header)',
-                  color: 'var(--text-secondary)',
-                  border: '1px solid var(--border-color)',
-                  minWidth: '90px',
-                  padding: '8px 20px',
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
+          <p className="muted" style={{ fontSize: 13 }}>
+            It's removed from the current results, spending and item breakdown. Scan history isn't changed,
+            and a new scan will pick the order up again.
+          </p>
+          {deleteError && <p style={{ color: 'var(--danger)', fontSize: 12.5, marginTop: 10 }}>{deleteError}</p>}
+        </Modal>
       )}
     </div>
   )

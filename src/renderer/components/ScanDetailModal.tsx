@@ -1,41 +1,50 @@
 import React, { useState, useEffect } from 'react'
 import { api } from '../hooks/useApi'
-import StatsBar from './StatsBar'
+import StatsBar, { stickColor } from './StatsBar'
+import StoreBreakdown from './StoreBreakdown'
+import { StatusLabel } from './OrdersSection'
+import Modal from './ui/Modal'
+import Icon from './ui/Icon'
 import type { ScanDetail, Stats } from '../types'
+import { fmtCount, fmtDateTime, fmtDay, fmtMoney, fmtPct, fmtRange, parseServerTimestamp } from '../utils/format'
 
 interface ScanDetailModalProps {
   scanId: number
   onClose: () => void
+  onDeleted?: () => void
 }
 
-const STATUS_COLORS: Record<string, string> = {
-  confirmed: 'var(--blue)',
-  shipped: 'var(--cyan)',
-  delivered: 'var(--success)',
-  cancelled: 'var(--danger)',
-}
-
-export default function ScanDetailModal({ scanId, onClose }: ScanDetailModalProps) {
+export default function ScanDetailModal({ scanId, onClose, onDeleted }: ScanDetailModalProps) {
   const [detail, setDetail] = useState<ScanDetail | null>(null)
-  const [showItems, setShowItems] = useState(true)
-  const [showOrders, setShowOrders] = useState(true)
+  const [failed, setFailed] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   useEffect(() => {
-    api<ScanDetail>(`/api/history/${scanId}`)
-      .then(setDetail)
-      .catch(() => {})
+    api<ScanDetail>(`/api/history/${scanId}`).then(setDetail).catch(() => setFailed(true))
   }, [scanId])
+
+  const handleDelete = async () => {
+    setDeleting(true)
+    try {
+      await api(`/api/history/${scanId}`, { method: 'DELETE' })
+      onDeleted?.()
+    } catch {
+      setDeleting(false)
+    }
+  }
 
   if (!detail) {
     return (
-      <div className="modal-overlay" onClick={onClose}>
-        <div className="modal-content" onClick={e => e.stopPropagation()}>
-          Loading...
-        </div>
-      </div>
+      <Modal title="Scan details" onClose={onClose} width={420}>
+        <p className="muted">{failed ? 'This scan could not be loaded.' : 'Loading…'}</p>
+      </Modal>
     )
   }
 
+  // Unit counts at scan time come from the saved item breakdown
+  const unitsTotal = detail.items.reduce((s, i) => s + i.totalQuantity, 0)
+  const unitsCancelled = detail.items.reduce((s, i) => s + i.cancelledQuantity, 0)
   const stats: Stats = {
     total_orders: detail.totalOrders,
     confirmed: detail.totalConfirmed,
@@ -43,223 +52,120 @@ export default function ScanDetailModal({ scanId, onClose }: ScanDetailModalProp
     delivered: detail.totalDelivered,
     cancelled: detail.totalCancelled,
     total_spent: detail.totalSpent,
+    items_active: unitsTotal - unitsCancelled,
+    items_cancelled: unitsCancelled,
+    stick_rate: unitsTotal ? ((unitsTotal - unitsCancelled) / unitsTotal) * 100 : 0,
   }
+  const at = parseServerTimestamp(detail.scannedAt)
+  const storeRows = detail.stores ?? []
 
   return (
-    <div className="modal-overlay fade-in" onClick={onClose}>
-      <div className="modal-content slide-up" onClick={e => e.stopPropagation()}>
-        {/* Header */}
-        <div style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: '20px',
-        }}>
-          <h2 style={{ fontSize: '20px', fontWeight: 'bold', color: 'var(--text-primary)' }}>
-            Scan Details
-          </h2>
-          <button
-            onClick={onClose}
-            style={{
-              background: 'transparent',
-              color: 'var(--text-secondary)',
-              fontSize: '20px',
-              padding: '4px 8px',
-            }}
-          >
-            ✕
+    <Modal
+      title={`${detail.store || 'Scan'} · ${fmtRange(detail.startDate, detail.endDate)}`}
+      subtitle={`Scanned ${fmtDateTime(at)}${detail.emailUsed ? ` · ${detail.emailUsed}` : ''}`}
+      onClose={onClose}
+      width={980}
+      locked={deleting}
+      footer={confirmDelete ? (
+        <>
+          <span className="muted" style={{ marginRight: 'auto', alignSelf: 'center', fontSize: 12.5 }}>
+            Remove this scan from history? Current results aren't affected.
+          </span>
+          <button className="btn btn-secondary" onClick={() => setConfirmDelete(false)} disabled={deleting}>Keep</button>
+          <button className="btn btn-danger" onClick={handleDelete} disabled={deleting}>{deleting ? 'Removing…' : 'Remove scan'}</button>
+        </>
+      ) : (
+        <>
+          <button className="btn btn-ghost" onClick={() => setConfirmDelete(true)} style={{ marginRight: 'auto' }}>
+            <Icon name="trash" size={15} /> Remove from history
           </button>
-        </div>
-
-        {/* Info */}
-        <div style={{
-          display: 'flex',
-          gap: '24px',
-          marginBottom: '20px',
-          fontSize: '13px',
-          color: 'var(--text-secondary)',
-        }}>
-          <div>
-            <span style={{ fontWeight: '600', color: 'var(--text-primary)' }}>Email: </span>
-            {detail.emailUsed}
-          </div>
-          <div>
-            <span style={{ fontWeight: '600', color: 'var(--text-primary)' }}>Date Range: </span>
-            {detail.startDate} — {detail.endDate}
-          </div>
-          <div>
-            <span style={{ fontWeight: '600', color: 'var(--text-primary)' }}>Scanned: </span>
-            {detail.scannedAt ? new Date(detail.scannedAt).toLocaleString() : 'Unknown'}
-          </div>
-        </div>
-
-        {/* Stats */}
+          <button className="btn btn-secondary" onClick={onClose}>Close</button>
+        </>
+      )}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <StatsBar stats={stats} />
 
-        {/* Item Breakdown */}
-        {detail.items && detail.items.length > 0 && (
-          <div style={{ marginTop: '20px' }}>
-            <button
-              onClick={() => setShowItems(!showItems)}
-              style={{
-                background: 'transparent',
-                color: 'var(--text-primary)',
-                fontSize: '16px',
-                fontWeight: 'bold',
-                padding: '8px 0',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-              }}
-            >
-              {showItems ? '▾' : '▸'} Item Breakdown ({detail.items.length})
-            </button>
+        {storeRows.length > 1 && <StoreBreakdown rows={storeRows} />}
 
-            {showItems && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
+        {detail.items.length > 0 && (
+          <div className="transparent-element">
+            <div className="card-head"><div className="h-section">Items · {fmtCount(detail.items.length)}</div></div>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th className="r">Kept</th>
+                  <th className="r">Cancelled</th>
+                  <th className="r">Stick</th>
+                  <th className="r">Spent</th>
+                </tr>
+              </thead>
+              <tbody>
                 {detail.items.map((item, i) => {
-                  const totalQty = item.totalQuantity
-                  const activeQty = totalQty - item.cancelledQuantity
-                  const stickRate = totalQty > 0 ? (activeQty / totalQty * 100) : 0
-
+                  const kept = item.totalQuantity - item.cancelledQuantity
+                  const rate = item.totalQuantity > 0 ? (kept / item.totalQuantity) * 100 : 0
                   return (
-                    <div
-                      key={i}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '14px',
-                        padding: '10px 16px',
-                        backgroundColor: 'var(--bg-header)',
-                        borderRadius: '12px',
-                      }}
-                    >
-                      {item.imageUrl ? (
-                        <img
-                          src={item.imageUrl}
-                          alt={item.itemName}
-                          style={{
-                            width: '48px',
-                            height: '48px',
-                            borderRadius: '6px',
-                            objectFit: 'cover',
-                          }}
-                          onError={(e) => {
-                            (e.target as HTMLImageElement).style.display = 'none'
-                          }}
-                        />
-                      ) : (
-                        <div style={{
-                          width: '48px',
-                          height: '48px',
-                          borderRadius: '6px',
-                          backgroundColor: 'var(--bg-primary)',
-                        }} />
-                      )}
-
-                      <div style={{ flex: 1, fontSize: '13px', color: 'var(--text-primary)' }}>
-                        {item.itemName}
-                      </div>
-
-                      <div style={{ textAlign: 'center', minWidth: '50px' }}>
-                        <div style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>QTY</div>
-                        <div style={{ fontSize: '14px', fontWeight: 'bold', color: 'var(--cyan)' }}>
-                          {activeQty}
+                    <tr key={i}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          {item.imageUrl
+                            ? <img className="thumb" style={{ width: 32, height: 32 }} src={item.imageUrl} alt=""
+                                   onError={e => { (e.target as HTMLImageElement).style.visibility = 'hidden' }} />
+                            : <div className="thumb empty" style={{ width: 32, height: 32 }}><Icon name="package" size={14} /></div>}
+                          <span>{item.itemName}</span>
                         </div>
-                      </div>
-
-                      <div style={{ textAlign: 'center', minWidth: '70px' }}>
-                        <div style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>SPENT</div>
-                        <div style={{ fontSize: '14px', fontWeight: 'bold', color: 'var(--blue)' }}>
-                          ${item.totalSpent.toFixed(2)}
-                        </div>
-                      </div>
-
-                      <div style={{ textAlign: 'center', minWidth: '50px' }}>
-                        <div style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>STICK</div>
-                        <div style={{
-                          fontSize: '14px',
-                          fontWeight: 'bold',
-                          color: stickRate >= 80 ? 'var(--success)' : stickRate >= 50 ? 'var(--yellow)' : 'var(--danger)',
-                        }}>
-                          {stickRate.toFixed(0)}%
-                        </div>
-                      </div>
-                    </div>
+                      </td>
+                      <td className="r strong">{fmtCount(kept)}</td>
+                      <td className="r">{fmtCount(item.cancelledQuantity)}</td>
+                      <td className="r">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <span className="meter stick-bar-fill" style={{ width: 40, color: stickColor(rate) }}>
+                            <span style={{ width: `${Math.max(rate, 2)}%` }} />
+                          </span>
+                          <span className="num" style={{ minWidth: 34, textAlign: 'right' }}>{fmtPct(rate)}</span>
+                        </span>
+                      </td>
+                      <td className="r strong">{fmtMoney(item.totalSpent)}</td>
+                    </tr>
                   )
                 })}
-              </div>
-            )}
+              </tbody>
+            </table>
           </div>
         )}
 
-        {/* Orders */}
-        {detail.orders && detail.orders.length > 0 && (
-          <div style={{ marginTop: '20px' }}>
-            <button
-              onClick={() => setShowOrders(!showOrders)}
-              style={{
-                background: 'transparent',
-                color: 'var(--text-primary)',
-                fontSize: '16px',
-                fontWeight: 'bold',
-                padding: '8px 0',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-              }}
-            >
-              {showOrders ? '▾' : '▸'} Orders ({detail.orders.length})
-            </button>
-
-            {showOrders && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
-                {detail.orders.map((order, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '14px',
-                      padding: '10px 16px',
-                      backgroundColor: 'var(--bg-header)',
-                      borderRadius: '12px',
-                    }}
-                  >
-                    <div style={{ flex: 1 }}>
-                      <div style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                        #{order.orderNumber}
-                      </div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                        {order.orderDate || 'No date'}
-                      </div>
-                    </div>
-
-                    <div style={{
-                      fontSize: '12px',
-                      fontWeight: '600',
-                      color: STATUS_COLORS[order.status.toLowerCase()] || 'var(--text-secondary)',
-                      textTransform: 'capitalize',
-                    }}>
-                      {order.status}
-                    </div>
-
-                    <div style={{
-                      fontSize: '14px',
-                      fontWeight: 'bold',
-                      color: 'var(--blue)',
-                      minWidth: '70px',
-                      textAlign: 'right',
-                    }}>
-                      ${order.totalAmount.toFixed(2)}
-                    </div>
-                  </div>
+        {detail.isLatest && detail.orders.length > 0 && (
+          <div className="transparent-element">
+            <div className="card-head"><div className="h-section">Orders · {fmtCount(detail.orders.length)}</div></div>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Status</th>
+                  <th>Order</th>
+                  <th>Store</th>
+                  <th>Placed</th>
+                  <th className="r">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {detail.orders.map(o => (
+                  <tr key={o.orderNumber}>
+                    <td><StatusLabel status={o.status} /></td>
+                    <td className="mono">{o.orderNumber}</td>
+                    <td className="muted">{o.store ?? '—'}</td>
+                    <td className="muted">{fmtDay(o.orderDate)}</td>
+                    <td className="r strong">{fmtMoney(o.totalAmount)}</td>
+                  </tr>
                 ))}
-              </div>
-            )}
+              </tbody>
+            </table>
           </div>
+        )}
+        {!detail.isLatest && (
+          <p className="help">Order-level detail is kept only for the most recent scan.</p>
         )}
       </div>
-    </div>
+    </Modal>
   )
 }

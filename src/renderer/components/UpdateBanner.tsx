@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { api } from '../hooks/useApi'
 import type { UpdateInfo } from '../types'
+import Icon from './ui/Icon'
 
 export default function UpdateBanner() {
   const [update, setUpdate] = useState<UpdateInfo | null>(null)
@@ -16,39 +17,34 @@ export default function UpdateBanner() {
 
   return (
     <div style={{
-      backgroundColor: '#e94560',
-      padding: '8px 16px',
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: '12px',
+      gap: 12,
+      position: 'relative',
+      height: 38,
+      padding: '0 12px',
+      backgroundColor: 'var(--accent)',
+      color: 'var(--accent-contrast, #fff)',
+      fontSize: 13,
+      flexShrink: 0,
     }}>
-      <span style={{ color: '#fff', fontWeight: 'bold', fontSize: '13px' }}>
-        Update available! v{update.latestVersion}
-      </span>
+      <span style={{ fontWeight: 600 }}>Version {update.latestVersion} is available.</span>
       <button
+        className="btn btn-sm"
         onClick={() => window.open(update.downloadUrl, '_blank')}
-        style={{
-          backgroundColor: '#fff',
-          color: '#e94560',
-          padding: '4px 16px',
-          fontSize: '12px',
-          fontWeight: 'bold',
-          borderRadius: '6px',
-        }}
+        style={{ background: 'rgba(0,0,0,0.18)', color: 'inherit' }}
       >
+        <Icon name="download" size={14} />
         Download
       </button>
       <button
+        className="btn btn-sm"
         onClick={() => setDismissed(true)}
-        style={{
-          background: 'transparent',
-          color: '#fff',
-          padding: '4px 8px',
-          fontSize: '16px',
-        }}
+        aria-label="Dismiss"
+        style={{ position: 'absolute', right: 8, color: 'inherit', width: 26, padding: 0 }}
       >
-        ✕
+        <Icon name="x" size={14} />
       </button>
     </div>
   )

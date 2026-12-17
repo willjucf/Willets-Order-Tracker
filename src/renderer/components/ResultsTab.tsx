@@ -1,64 +1,142 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import html2canvas from 'html2canvas'
 import { buildAnimatedGif, buildGifStillPng, isGifPath } from '../utils/gifSnapshot'
-import { api } from '../hooks/useApi'
+import { api, getBackgroundUrl } from '../hooks/useApi'
 import StatsBar from './StatsBar'
+import StoreBreakdown from './StoreBreakdown'
 import SpendingTable from './SpendingTable'
 import OrdersSection from './OrdersSection'
-import type { Stats, SpendingItem, Order } from '../types'
+import Icon from './ui/Icon'
+import Modal from './ui/Modal'
+import { ALL_STORES } from '../types'
+import type { Stats, SpendingItem, Order, Breakdown } from '../types'
+import { fmtDateTime, fmtRange, parseServerTimestamp } from '../utils/format'
 
 interface ResultsTabProps {
   refreshKey: number
   username: string
   backgroundPath?: string | null
-  onRegisterCapture?: (fn: () => void) => void
 }
 
-export default function ResultsTab({ refreshKey, username, backgroundPath, onRegisterCapture }: ResultsTabProps) {
+type SnapshotMode = 'full' | 'breakdown'
+
+interface PendingSnapshot {
+  url: string
+  ext: 'png' | 'gif'
+  copied: boolean
+}
+
+function SnapshotMenu({ onPick, disabled, multiStore }: { onPick: (m: SnapshotMode) => void; disabled?: boolean; multiStore: boolean }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey) }
+  }, [open])
+
+  const pick = (m: SnapshotMode) => { setOpen(false); onPick(m) }
+
+  return (
+    <div ref={ref} style={{ position: 'relative' }}>
+      <button className="btn btn-secondary" onClick={() => setOpen(o => !o)} disabled={disabled} aria-haspopup="menu" aria-expanded={open}>
+        <Icon name="camera" size={15} />
+        Snapshot
+        <Icon name="chevron-down" size={13} style={{ marginLeft: -2, opacity: 0.7 }} />
+      </button>
+      {open && (
+        <div className="menu" role="menu" style={{ right: 0, top: 'calc(100% + 6px)' }}>
+          <button className="menu-item" role="menuitem" onClick={() => pick('full')}>
+            <span className="t">Full results</span>
+            <span className="d">Totals{multiStore ? ', every store' : ''} and your top 25 items</span>
+          </button>
+          <button className="menu-item" role="menuitem" onClick={() => pick('breakdown')}>
+            <span className="t">{multiStore ? 'Store breakdown' : 'Totals only'}</span>
+            <span className="d">{multiStore ? 'Totals and per-store numbers, no item list' : 'Headline numbers, no item list'}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Resolve once every <img> inside `root` has loaded or failed (max ~3s). */
+function waitForImages(root: HTMLElement | null): Promise<void> {
+  if (!root) return Promise.resolve()
+  const imgs = Array.from(root.querySelectorAll('img')).filter(i => !i.complete)
+  if (!imgs.length) return Promise.resolve()
+  return Promise.race([
+    Promise.all(imgs.map(i => new Promise<void>(r => { i.onload = i.onerror = () => r() }))).then(() => {}),
+    new Promise<void>(r => setTimeout(r, 3000)),
+  ])
+}
+
+export default function ResultsTab({ refreshKey, username, backgroundPath }: ResultsTabProps) {
+  const [breakdown, setBreakdown] = useState<Breakdown | null>(null)
+  const [storeFilter, setStoreFilter] = useState<string | null>(null)
   const [stats, setStats] = useState<Stats | null>(null)
   const [spending, setSpending] = useState<SpendingItem[]>([])
   const [orders, setOrders] = useState<Order[]>([])
+  const [loaded, setLoaded] = useState(false)
+
   const [capturing, setCapturing] = useState(false)
+  const [snapshotMode, setSnapshotMode] = useState<SnapshotMode>('full')
   const [gifBusy, setGifBusy] = useState(false)
-  const [showSaveDialog, setShowSaveDialog] = useState(false)
-  const [savedGif, setSavedGif] = useState(false)
+  const [pending, setPending] = useState<PendingSnapshot | null>(null)
+  const [captureError, setCaptureError] = useState<string | null>(null)
+
   const contentRef = useRef<HTMLDivElement>(null)
-  const pendingBlobUrlRef = useRef<string | null>(null)
-  // File extension of the pending blob ('gif' | 'png') — read by the save
-  // handler via ref so it never captures a stale value from a closure.
-  const pendingExtRef = useRef<'gif' | 'png'>('png')
-  // Holds the image's natural width when capturing with a background
+  // Fixed output width of the snapshot canvas
   const captureWidthRef = useRef<number>(1400)
-  // Stores a data URL of the bg image so html2canvas never needs to re-fetch it
+  // Data URL of the bg image so html2canvas never needs to re-fetch it
   const bgDataUrlRef = useRef<string | null>(null)
-  // True while capturing over an animated GIF (foreground kept transparent so
-  // the GIF frames can be composited behind it afterwards)
+  // True while capturing over an animated GIF (foreground kept transparent so the GIF
+  // frames can be composited behind it afterwards)
   const isGifCaptureRef = useRef<boolean>(false)
 
   const bgFilename = backgroundPath ? backgroundPath.split(/[\\/]/).pop() : null
-  const bgUrl = bgFilename ? `http://127.0.0.1:8420/api/backgrounds/${bgFilename}` : null
+  const bgUrl = getBackgroundUrl(backgroundPath ?? null)
+
+  // New scan → back to the unfiltered view
+  useEffect(() => { setStoreFilter(null) }, [refreshKey])
 
   const loadData = useCallback(() => {
-    api<Stats>('/api/stats').then(setStats).catch(() => {})
-    api<SpendingItem[]>('/api/spending').then(setSpending).catch(() => {})
-    api<Order[]>('/api/orders').then(setOrders).catch(() => {})
-  }, [])
+    const q = storeFilter ? `?store=${encodeURIComponent(storeFilter)}` : ''
+    Promise.all([
+      api<Breakdown>('/api/breakdown').then(setBreakdown),
+      api<Stats>(`/api/stats${q}`).then(setStats),
+      api<SpendingItem[]>(`/api/spending${q}`).then(setSpending),
+      api<Order[]>(`/api/orders${q}`).then(setOrders),
+    ]).catch(() => {}).finally(() => setLoaded(true))
+  }, [storeFilter])
 
-  useEffect(() => {
-    loadData()
-  }, [refreshKey, loadData])
+  useEffect(() => { loadData() }, [refreshKey, loadData])
 
-  const handleCapture = useCallback(async () => {
-    if (!contentRef.current || capturing) return
+  const stores = breakdown?.stores ?? []
+  const multiStore = stores.length > 1
+  const scan = breakdown?.scan ?? null
+  const scopeLabel = scan?.store || (stores.length === 1 ? stores[0].store : multiStore ? ALL_STORES : 'Results')
+  const rangeLabel = scan ? fmtRange(scan.startDate, scan.endDate) : ''
+  const scannedAt = parseServerTimestamp(scan?.scannedAt)
+  const hasResults = !!breakdown && breakdown.totals.total_orders > 0
 
-    // Animated GIF background → capture a transparent foreground and composite
-    // it over the GIF's frames afterwards (see below). Skip the still-image
-    // data-URL path so the GIF area is left transparent during html2canvas.
+  const handleCapture = useCallback(async (mode: SnapshotMode) => {
+    if (capturing) return
+    setCaptureError(null)
+    setSnapshotMode(mode)
+
+    // Animated GIF background → capture a transparent foreground and composite it over
+    // the GIF's frames afterwards. Skip the still-image data-URL path so the GIF area is
+    // left transparent during html2canvas.
     const isGif = !!bgUrl && isGifPath(bgFilename)
     isGifCaptureRef.current = isGif
+    captureWidthRef.current = 1400
 
-    // If a still image is set, load it to get dimensions + convert to data URL
-    // so html2canvas never needs to re-fetch it over the network
     if (bgUrl && !isGif) {
       const img = new Image()
       img.crossOrigin = 'anonymous'
@@ -67,8 +145,6 @@ export default function ResultsTab({ refreshKey, username, backgroundPath, onReg
         img.onerror = () => resolve()
         img.src = bgUrl
       })
-      captureWidthRef.current = 1400
-      // Draw to offscreen canvas to get a reliable data URL
       try {
         const offscreen = document.createElement('canvas')
         offscreen.width = img.naturalWidth
@@ -76,260 +152,245 @@ export default function ResultsTab({ refreshKey, username, backgroundPath, onReg
         offscreen.getContext('2d')?.drawImage(img, 0, 0)
         bgDataUrlRef.current = offscreen.toDataURL('image/jpeg', 0.9)
       } catch {
-        bgDataUrlRef.current = bgUrl // fallback to URL if canvas conversion fails
+        bgDataUrlRef.current = bgUrl // fall back to the URL if canvas conversion fails
       }
     } else {
-      captureWidthRef.current = 1400
       bgDataUrlRef.current = null
     }
 
     setCapturing(true)
-
-    // Wait for React to re-render with correct dimensions + header visible
+    // Let React mount the off-screen snapshot copy, and its thumbnails load
     await new Promise(r => setTimeout(r, 150))
+    await waitForImages(contentRef.current)
 
     try {
-      const canvas = await html2canvas(contentRef.current, {
+      const el = contentRef.current
+      if (!el) throw new Error('snapshot view did not mount')
+      const canvas = await html2canvas(el, {
         scale: 2,
         useCORS: true,
         backgroundColor: (bgDataUrlRef.current || isGifCaptureRef.current)
           ? null
-          : (getComputedStyle(document.documentElement).getPropertyValue('--bg-card').trim() || '#1e1e1e'),
+          : (getComputedStyle(document.documentElement).getPropertyValue('--bg-primary').trim() || '#121212'),
         logging: false,
-        windowWidth: contentRef.current.scrollWidth,
-        windowHeight: contentRef.current.scrollHeight,
+        windowWidth: el.scrollWidth,
+        windowHeight: el.scrollHeight,
       })
 
-      const savePng = () => {
-        canvas.toBlob(async (blob) => {
-          if (!blob) return
+      const finishPng = (blob: Blob) => new Promise<void>(async resolve => {
+        let copied = false
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+          copied = true
+        } catch {}
+        setPending({ url: URL.createObjectURL(blob), ext: 'png', copied })
+        resolve()
+      })
 
-          try {
-            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-          } catch {}
-
-          pendingBlobUrlRef.current = URL.createObjectURL(blob)
-          pendingExtRef.current = 'png'
-          setSavedGif(false)
-          setShowSaveDialog(true)
-        }, 'image/png')
-      }
+      const toPngBlob = () => new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
 
       if (isGifCaptureRef.current && bgUrl) {
-        // Composite the transparent foreground over every GIF frame and
-        // re-encode as an animated GIF. This can take a moment.
         setGifBusy(true)
         try {
           const blob = await buildAnimatedGif(canvas, bgUrl)
-          pendingBlobUrlRef.current = URL.createObjectURL(blob)
-          pendingExtRef.current = 'gif'
-          setSavedGif(true)
-          setShowSaveDialog(true)
+          // Browsers only accept PNG on the clipboard, so GIFs are save-only.
+          setPending({ url: URL.createObjectURL(blob), ext: 'gif', copied: false })
         } catch (gifErr) {
-          // Animated encode failed — fall back to a STILL PNG that still shows
-          // the background (composite over the GIF's first frame), so the
-          // snapshot never comes out with a missing/black background.
+          // Animated encode failed — fall back to a still PNG composited over the GIF's
+          // first frame, so the snapshot never comes out with a missing background.
           console.error('GIF build failed, falling back to still PNG:', gifErr)
           try {
-            const still = await buildGifStillPng(canvas, bgUrl)
-            try {
-              await navigator.clipboard.write([new ClipboardItem({ 'image/png': still })])
-            } catch {}
-            pendingBlobUrlRef.current = URL.createObjectURL(still)
-            pendingExtRef.current = 'png'
-            setSavedGif(false)
-            setShowSaveDialog(true)
+            await finishPng(await buildGifStillPng(canvas, bgUrl))
           } catch (stillErr) {
             console.error('Still fallback failed too:', stillErr)
-            savePng()
+            const b = await toPngBlob()
+            if (b) await finishPng(b)
           }
         } finally {
           setGifBusy(false)
         }
       } else {
-        savePng()
+        const b = await toPngBlob()
+        if (b) await finishPng(b)
       }
     } catch (err) {
       console.error('Capture failed:', err)
+      setCaptureError('The snapshot could not be created. Try again, or switch to a still background image.')
     } finally {
       setCapturing(false)
     }
-  }, [capturing, bgUrl])
+  }, [capturing, bgUrl, bgFilename])
 
-  const handleSaveYes = useCallback(() => {
-    if (!pendingBlobUrlRef.current) return
+  const discardPending = useCallback(() => {
+    if (pending) URL.revokeObjectURL(pending.url)
+    setPending(null)
+  }, [pending])
+
+  const savePending = useCallback(() => {
+    if (!pending) return
     const a = document.createElement('a')
-    a.href = pendingBlobUrlRef.current
-    a.download = `order-tracker-${new Date().toISOString().slice(0, 10)}.${pendingExtRef.current}`
+    a.href = pending.url
+    const scope = (storeFilter || scopeLabel).toLowerCase().replace(/[^a-z0-9]+/g, '-')
+    a.download = `order-tracker-${scope}-${new Date().toISOString().slice(0, 10)}.${pending.ext}`
     a.click()
-    URL.revokeObjectURL(pendingBlobUrlRef.current)
-    pendingBlobUrlRef.current = null
-    setShowSaveDialog(false)
-  }, [])
+    discardPending()
+  }, [pending, discardPending, storeFilter, scopeLabel])
 
-  const handleSaveNo = useCallback(() => {
-    if (pendingBlobUrlRef.current) {
-      URL.revokeObjectURL(pendingBlobUrlRef.current)
-      pendingBlobUrlRef.current = null
-    }
-    setShowSaveDialog(false)
-  }, [])
+  const withBg = !!(bgDataUrlRef.current || isGifCaptureRef.current)
+  // The snapshot is rendered as a separate copy, off-screen and at a fixed width, so
+  // the live view never reflows while a capture runs.
+  const captureStyle: React.CSSProperties = {
+    position: 'fixed',
+    left: -20000,
+    top: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 14,
+    width: `${captureWidthRef.current}px`,
+    padding: withBg ? '48px 56px' : '36px 40px',
+    ...(bgDataUrlRef.current ? {
+      backgroundImage: `url(${bgDataUrlRef.current})`,
+      backgroundSize: 'cover',
+      backgroundPosition: 'center',
+      backgroundRepeat: 'no-repeat',
+    } : {}),
+  }
 
-  useEffect(() => {
-    if (onRegisterCapture) onRegisterCapture(handleCapture)
-  }, [onRegisterCapture, handleCapture])
-
-  // With background: use image's natural width so it fills with no cropping/stretching.
-  // Without background: fixed 1400px wide with solid theme color.
-  const captureStyle: React.CSSProperties = capturing
-    ? {
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '24px',
-        padding: '30px 60px 320px',
-        width: `${captureWidthRef.current}px`,
-        ...(bgDataUrlRef.current
-          ? {
-              backgroundImage: `url(${bgDataUrlRef.current})`,
-              backgroundSize: 'cover',
-              backgroundPosition: 'center',
-              backgroundRepeat: 'no-repeat',
-            }
-          : {}),
-      }
-    : {
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '24px',
-      }
+  if (loaded && !hasResults) {
+    return (
+      <div className="transparent-element">
+        <div className="empty-state">
+          <div className="t">No results yet</div>
+          <div className="d">
+            Connect your email, choose a store — or <b>All stores</b> for a cross-site breakdown — and a date range, then scan.
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {/* Toolbar: what these results are + filter + snapshot (never captured) */}
+      {breakdown && (
+        // z-index: cards with backdrop-filter are stacking contexts; keep the snapshot
+        // menu above the cards that follow.
+        <div className="transparent-element" style={{ position: 'relative', zIndex: 5 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '12px 14px 12px 18px' }}>
+            <div style={{ minWidth: 0 }}>
+              <div className="truncate" style={{ fontSize: 15, fontWeight: 600 }}>
+                {scopeLabel}
+                {rangeLabel && <span className="muted" style={{ fontWeight: 400 }}> · {rangeLabel}</span>}
+              </div>
+              {scannedAt && <div className="muted" style={{ fontSize: 12, marginTop: 1 }}>Scanned {fmtDateTime(scannedAt)}</div>}
+            </div>
+            <SnapshotMenu onPick={handleCapture} disabled={capturing || gifBusy || !stats} multiStore={multiStore} />
+          </div>
+          {multiStore && (
+            <div style={{ padding: '10px 18px 12px', borderTop: '1px solid var(--hairline)', display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span className="muted" style={{ fontSize: 12 }}>Showing</span>
+              <div className="segmented" role="group" aria-label="Filter by store">
+                <button aria-pressed={storeFilter === null} onClick={() => setStoreFilter(null)}>All stores</button>
+                {stores.map(s => (
+                  <button key={s.store} aria-pressed={storeFilter === s.store} onClick={() => setStoreFilter(s.store)}>
+                    {s.store}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
-      <div
-        ref={contentRef}
-        className={capturing && (bgDataUrlRef.current || isGifCaptureRef.current) ? 'right-panel has-background' : undefined}
-        style={captureStyle}
-      >
-        {capturing && (
-          <div className="transparent-element" style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '14px 20px',
-            borderRadius: '12px',
-          }}>
-            <span style={{ fontSize: '17px', fontWeight: 'bold', color: 'var(--text-primary)' }}>
-              Willet's Order Tracker
-            </span>
+      {captureError && (
+        <div className="transparent-element" role="alert" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', color: 'var(--danger)' }}>
+          <Icon name="alert" size={15} />
+          <span style={{ flex: 1, fontSize: 12.5 }}>{captureError}</span>
+          <button className="btn btn-icon" onClick={() => setCaptureError(null)} aria-label="Dismiss"><Icon name="x" size={14} /></button>
+        </div>
+      )}
+
+      {/* Live view */}
+      {stats && <StatsBar stats={stats} />}
+
+      {multiStore && breakdown && (
+        <StoreBreakdown
+          rows={stores}
+          totals={breakdown.totals}
+          selected={storeFilter}
+          onSelect={setStoreFilter}
+          subtitle="Click a store to filter the numbers above and the lists below"
+        />
+      )}
+
+      {spending.length > 0 && (
+        <SpendingTable items={spending} showStores={multiStore && !storeFilter} limit={15} />
+      )}
+
+      {/* Snapshot copy: header row + stats + breakdown (+ all items in 'full' mode) */}
+      {capturing && createPortal(
+        <div
+          ref={contentRef}
+          className={`snapshot-root${withBg ? ' right-panel has-background' : ''}`}
+          style={captureStyle}
+          aria-hidden="true"
+        >
+          <div className="transparent-element" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 24, padding: '18px 22px' }}>
+            <div>
+              <div className="muted" style={{ fontSize: 12.5 }}>Willet's Order Tracker</div>
+              <div style={{ fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 600, letterSpacing: '-0.01em', marginTop: 2 }}>
+                {storeFilter || scopeLabel}
+              </div>
+              {rangeLabel && <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>{rangeLabel}</div>}
+            </div>
             {username && (
-              <span style={{ fontSize: '19px', fontWeight: '700', color: 'var(--text-primary)' }}>
-                {username}
-              </span>
+              <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--text-primary)' }}>{username}</div>
             )}
           </div>
-        )}
 
-        {stats && <StatsBar stats={stats} />}
-        {spending.length > 0 && <SpendingTable items={spending} />}
+          {stats && <StatsBar stats={stats} />}
 
-        {!stats?.total_orders && (
-          <div style={{
-            textAlign: 'center',
-            padding: '60px 20px',
-            color: 'var(--text-secondary)',
-          }}>
-            <div style={{ fontSize: '18px', marginBottom: '8px' }}>No orders found</div>
-            <div style={{ fontSize: '14px' }}>Connect to your email and scan to see results</div>
-          </div>
-        )}
-      </div>
+          {multiStore && breakdown && (
+            <StoreBreakdown rows={stores} totals={breakdown.totals} selected={storeFilter} />
+          )}
+
+          {snapshotMode === 'full' && spending.length > 0 && (
+            <SpendingTable items={spending} showStores={multiStore && !storeFilter} limit={25} staticRender />
+          )}
+        </div>,
+        document.body,
+      )}
 
       {orders.length > 0 && (
-        <div style={{ marginTop: '20px' }}>
-          <OrdersSection orders={orders} onOrderDeleted={loadData} />
-        </div>
+        <OrdersSection orders={orders} showStore={multiStore && !storeFilter} onOrderDeleted={loadData} />
       )}
 
       {gifBusy && (
-        <div style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.6)',
-          backdropFilter: 'blur(4px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 1000,
-        }}>
-          <div style={{
-            backgroundColor: 'var(--bg-card)',
-            borderRadius: '16px',
-            padding: '28px 40px',
-            textAlign: 'center',
-            boxShadow: '0 20px 60px rgba(0, 0, 0, 0.4)',
-          }}>
-            <div style={{ fontSize: '32px', marginBottom: '12px' }}>🎞️</div>
-            <div style={{ fontSize: '15px', fontWeight: 'bold', color: 'var(--text-primary)' }}>
-              Generating animated GIF…
-            </div>
-            <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '6px' }}>
-              This can take a few seconds
-            </div>
-          </div>
-        </div>
+        <Modal title="Rendering animated GIF…" subtitle="Compositing your results over each frame. This can take a few seconds." onClose={() => {}} locked width={380}>
+          <div className="progress-bar indeterminate" style={{ marginTop: 6 }}><div className="progress-bar-fill" /></div>
+        </Modal>
       )}
 
-      {showSaveDialog && (
-        <div style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.6)',
-          backdropFilter: 'blur(4px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 1000,
-        }}>
-          <div style={{
-            backgroundColor: 'var(--bg-card)',
-            borderRadius: '16px',
-            padding: '32px 36px',
-            maxWidth: '360px',
-            width: '90%',
-            textAlign: 'center',
-            boxShadow: '0 20px 60px rgba(0, 0, 0, 0.4)',
-          }}>
-            <div style={{ fontSize: '36px', marginBottom: '14px' }}>{savedGif ? '🎞️' : '✅'}</div>
-            <div style={{ fontSize: '16px', fontWeight: 'bold', color: 'var(--text-primary)', marginBottom: '8px' }}>
-              {savedGif ? 'Animated GIF ready!' : 'Copied to clipboard!'}
-            </div>
-            <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '28px' }}>
-              Would you like to save the {savedGif ? 'GIF' : 'image'} to your PC?
-            </div>
-            <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
-              <button
-                onClick={handleSaveYes}
-                className="btn-primary"
-                style={{ minWidth: '90px', padding: '8px 20px' }}
-              >
-                Yes
-              </button>
-              <button
-                onClick={handleSaveNo}
-                style={{
-                  backgroundColor: 'var(--bg-header)',
-                  color: 'var(--text-secondary)',
-                  border: '1px solid var(--border-color)',
-                  minWidth: '90px',
-                  padding: '8px 20px',
-                }}
-              >
-                No
-              </button>
-            </div>
+      {pending && (
+        <Modal
+          title={pending.ext === 'gif' ? 'Animated GIF ready' : pending.copied ? 'Copied to clipboard' : 'Snapshot ready'}
+          subtitle={pending.ext === 'gif'
+            ? 'GIFs can’t go on the clipboard — save it to share.'
+            : pending.copied ? 'Paste it anywhere, or save a copy to your PC.' : 'Save it to your PC to share.'}
+          onClose={discardPending}
+          width={640}
+          footer={<>
+            <button className="btn btn-secondary" onClick={discardPending}>{pending.copied ? 'Done' : 'Discard'}</button>
+            <button className="btn btn-primary" onClick={savePending}>
+              <Icon name="download" size={15} />
+              Save {pending.ext.toUpperCase()}
+            </button>
+          </>}
+        >
+          <div style={{ borderRadius: 'var(--radius)', overflow: 'hidden', border: '1px solid var(--hairline)', background: 'var(--bg-primary)' }}>
+            <img src={pending.url} alt="Snapshot preview" style={{ width: '100%', maxHeight: '52vh', objectFit: 'contain' }} />
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   )

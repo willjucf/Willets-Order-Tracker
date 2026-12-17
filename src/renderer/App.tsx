@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import { useTheme } from './hooks/useTheme'
-import { api } from './hooks/useApi'
+import { api, getBackgroundUrl } from './hooks/useApi'
 import Sidebar from './components/Sidebar'
 import TabView from './components/TabView'
 import UpdateBanner from './components/UpdateBanner'
-import type { Stats, UpdateInfo } from './types'
 import './styles/global.css'
 
 export default function App() {
@@ -14,24 +13,19 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0)
   const [backgroundPath, setBackgroundPath] = useState<string | null>(null)
   const [username, setUsername] = useState('')
-  const [activeTab, setActiveTab] = useState('results')
 
-  // Load settings and background on mount
   useEffect(() => {
-    // Load user settings from backend (stored in appdata)
     api<{ username?: string }>('/api/settings')
-      .then(settings => {
-        if (settings.username) setUsername(settings.username)
-      })
+      .then(settings => { if (settings.username) setUsername(settings.username) })
       .catch(() => {})
 
-    // Load background
     api<{ path: string | null }>('/api/themes/bg')
-      .then(data => {
-        if (data.path) {
-          setBackgroundPath(data.path)
-        }
-      })
+      .then(data => { if (data.path) setBackgroundPath(data.path) })
+      .catch(() => {})
+
+    // Pick up an existing backend connection (e.g. after a renderer reload in dev)
+    api<{ connected: boolean; email: string }>('/api/email/status')
+      .then(s => { if (s.connected) { setConnected(true); setConnectedEmail(s.email) } })
       .catch(() => {})
   }, [])
 
@@ -57,34 +51,18 @@ export default function App() {
     }).catch(() => {})
   }, [])
 
-  const handleBackgroundChange = useCallback((path: string | null) => {
-    setBackgroundPath(path)
-  }, [])
-
-  const captureRef = useRef<(() => void) | null>(null)
-  const handleRegisterCapture = useCallback((fn: () => void) => {
-    captureRef.current = fn
-  }, [])
-  const handleSnapshot = useCallback(() => {
-    captureRef.current?.()
-  }, [])
-
-  const bgFilename = backgroundPath ? backgroundPath.split(/[\\/]/).pop() : null
+  const bgUrl = getBackgroundUrl(backgroundPath)
 
   return (
-    <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      height: '100vh',
-    }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
       <UpdateBanner />
       <div style={{
         display: 'grid',
-        gridTemplateColumns: '350px 1fr',
-        gap: '10px',
-        padding: '10px',
+        gridTemplateColumns: '300px minmax(0, 1fr)',
+        gap: '12px',
+        padding: '12px',
         flex: 1,
-        overflow: 'hidden',
+        minHeight: 0,
       }}>
         <Sidebar
           connected={connected}
@@ -92,29 +70,31 @@ export default function App() {
           onConnect={handleConnect}
           onDisconnect={handleDisconnect}
           onScanComplete={handleScanComplete}
-          onSnapshot={handleSnapshot}
-          showSnapshot={activeTab === 'results'}
         />
+        {/* Background image covers the right panel only; the sidebar stays solid. */}
         <div
-          className={`right-panel${backgroundPath ? ' has-background' : ''}`}
-          style={bgFilename ? {
-            backgroundImage: `url(http://127.0.0.1:8420/api/backgrounds/${bgFilename})`,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
-            backgroundRepeat: 'no-repeat',
-            borderRadius: '16px',
+          className={`right-panel${bgUrl ? ' has-background' : ''}`}
+          style={{
+            minHeight: 0,
+            minWidth: 0,
             overflow: 'hidden',
-          } : { overflow: 'hidden' }}
+            ...(bgUrl ? {
+              backgroundImage: `url(${bgUrl})`,
+              backgroundSize: 'cover',
+              backgroundPosition: 'center',
+              backgroundRepeat: 'no-repeat',
+              borderRadius: '12px',
+              padding: '10px',
+            } : {}),
+          }}
         >
           <TabView
             refreshKey={refreshKey}
             themeCtx={themeCtx}
             backgroundPath={backgroundPath}
-            onBackgroundChange={handleBackgroundChange}
+            onBackgroundChange={setBackgroundPath}
             username={username}
             onUsernameChange={handleUsernameChange}
-            onRegisterCapture={handleRegisterCapture}
-            onTabChange={setActiveTab}
           />
         </div>
       </div>

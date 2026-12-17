@@ -4,7 +4,7 @@ from pathlib import Path
 
 # Application info
 APP_NAME = "Willet's Order Tracker"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 APP_FULL_NAME = APP_NAME
 
 # GitHub repo for updates
@@ -83,8 +83,11 @@ STORE_CONFIGS = {
         "enabled": False
     },
     "Costco": {
-        "sender_filter": "costco.com",
-        "enabled": False
+        # Senders: orderstatus@ / order-cancel@ / no-reply@costco.com (legacy),
+        # Costco@orders.costco.com (current), deliverystatus@logistics.costco.com, and iCloud
+        # rewrites (Costco_at_orders_costco_com_...@icloud.com) — all contain "costco".
+        "sender_filter": "costco",
+        "enabled": True
     },
     "Pokemon Center": {
         # Confirmations come from em.pokemon.com, shipping from pokemoncenter.narvar.com,

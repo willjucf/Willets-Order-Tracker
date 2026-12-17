@@ -1,6 +1,7 @@
 import React from 'react'
 import LoginForm from './LoginForm'
 import ScanControls from './ScanControls'
+import { APP_VERSION } from '../version'
 
 interface SidebarProps {
   connected: boolean
@@ -8,107 +9,71 @@ interface SidebarProps {
   onConnect: (email: string) => void
   onDisconnect: () => void
   onScanComplete: () => void
-  onSnapshot: () => void
-  showSnapshot: boolean
 }
 
-export default function Sidebar({ connected, connectedEmail, onConnect, onDisconnect, onScanComplete, onSnapshot, showSnapshot }: SidebarProps) {
+const SOCIALS = [
+  {
+    label: 'GitHub',
+    href: 'https://github.com/willjucf/Order-Tracker',
+    size: 17,
+    path: 'M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z',
+  },
+  {
+    label: 'Discord: @willets',
+    href: null,
+    size: 18,
+    path: 'M20.317 4.37a19.791 19.791 0 00-4.885-1.515.074.074 0 00-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 00-5.487 0 12.64 12.64 0 00-.617-1.25.077.077 0 00-.079-.037A19.736 19.736 0 003.677 4.37a.07.07 0 00-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 00.031.057 19.9 19.9 0 005.993 3.03.078.078 0 00.084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 00-.041-.106 13.107 13.107 0 01-1.872-.892.077.077 0 01-.008-.128 10.2 10.2 0 00.372-.292.074.074 0 01.077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 01.078.01c.12.098.246.198.373.292a.077.077 0 01-.006.127 12.299 12.299 0 01-1.873.892.077.077 0 00-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 00.084.028 19.839 19.839 0 006.002-3.03.077.077 0 00.032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 00-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.947 2.418-2.157 2.418z',
+  },
+  {
+    label: 'X (Twitter)',
+    href: 'https://x.com/willard',
+    size: 15,
+    path: 'M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z',
+  },
+]
+
+export default function Sidebar({ connected, connectedEmail, onConnect, onDisconnect, onScanComplete }: SidebarProps) {
   return (
-    <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '10px',
-      overflow: 'hidden',
-    }}>
-      {/* Login — flex:1 1 0 + minHeight:0 so it splits the sidebar height evenly with
-          Scan Controls and scrolls internally (rather than growing to fit the taller
-          AYCD field set and squeezing Scan Controls). */}
-      <div className="panel" style={{ padding: '16px', flex: '1 1 0', minHeight: 0, overflow: 'auto' }}>
-        <LoginForm
-          connected={connected}
-          onConnect={onConnect}
-          onDisconnect={onDisconnect}
-        />
+    <aside className="panel" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+      {/* App identity */}
+      <div style={{ padding: '16px 18px 14px', display: 'flex', alignItems: 'baseline', gap: 8 }}>
+        <span style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 600, letterSpacing: '-0.01em' }}>
+          Willet's Order Tracker
+        </span>
+        <span className="faint num" style={{ fontSize: 12 }}>v{APP_VERSION}</span>
+      </div>
+      <div className="divider" />
+
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+        <section style={{ padding: '16px 18px' }}>
+          <LoginForm connected={connected} connectedEmail={connectedEmail} onConnect={onConnect} onDisconnect={onDisconnect} />
+        </section>
+        <div className="divider" style={{ margin: '0 18px' }} />
+        <section style={{ padding: '16px 18px 18px' }}>
+          <ScanControls connected={connected} onScanComplete={onScanComplete} />
+        </section>
       </div>
 
-      {/* Scan Controls — equal half, independent scroll. */}
-      <div className="panel" style={{ padding: '16px', flex: '1 1 0', minHeight: 0, overflow: 'auto' }}>
-        <ScanControls
-          connected={connected}
-          connectedEmail={connectedEmail}
-          onScanComplete={onScanComplete}
-        />
-      </div>
-
-      {/* Bottom row: social icons left, snapshot button right */}
-      <div style={{
-        display: 'flex',
-        padding: '8px 16px',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-      }}>
-        {/* Social icons */}
-        <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
-          <a
-            href="https://github.com/willjucf/Order-Tracker"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="GitHub"
-            style={{ opacity: 0.7, transition: 'opacity 0.2s' }}
-            onMouseEnter={e => (e.currentTarget.style.opacity = '1')}
-            onMouseLeave={e => (e.currentTarget.style.opacity = '0.7')}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="var(--text-secondary)">
-              <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/>
+      <div className="divider" />
+      <footer style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '8px 12px' }}>
+        {SOCIALS.map(s => {
+          const icon = (
+            <svg width={s.size} height={s.size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d={s.path} />
             </svg>
-          </a>
-          <span
-            title="Discord: @willets"
-            style={{ cursor: 'default', opacity: 0.7, transition: 'opacity 0.2s' }}
-            onMouseEnter={e => (e.currentTarget.style.opacity = '1')}
-            onMouseLeave={e => (e.currentTarget.style.opacity = '0.7')}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="var(--text-secondary)">
-              <path d="M20.317 4.37a19.791 19.791 0 00-4.885-1.515.074.074 0 00-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 00-5.487 0 12.64 12.64 0 00-.617-1.25.077.077 0 00-.079-.037A19.736 19.736 0 003.677 4.37a.07.07 0 00-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 00.031.057 19.9 19.9 0 005.993 3.03.078.078 0 00.084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 00-.041-.106 13.107 13.107 0 01-1.872-.892.077.077 0 01-.008-.128 10.2 10.2 0 00.372-.292.074.074 0 01.077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 01.078.01c.12.098.246.198.373.292a.077.077 0 01-.006.127 12.299 12.299 0 01-1.873.892.077.077 0 00-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 00.084.028 19.839 19.839 0 006.002-3.03.077.077 0 00.032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 00-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.947 2.418-2.157 2.418z"/>
-            </svg>
-          </span>
-          <a
-            href="https://x.com/willard"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="X (Twitter)"
-            style={{ opacity: 0.7, transition: 'opacity 0.2s' }}
-            onMouseEnter={e => (e.currentTarget.style.opacity = '1')}
-            onMouseLeave={e => (e.currentTarget.style.opacity = '0.7')}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="var(--text-secondary)">
-              <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
-            </svg>
-          </a>
-        </div>
-
-        {/* Snapshot button on the right — only visible on Results tab */}
-        {showSnapshot && <button
-          onClick={onSnapshot}
-          title="Snapshot results to PNG"
-          style={{
-            background: 'transparent',
-            border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            padding: '3px 10px',
-            fontSize: '12px',
-            fontWeight: '600',
-            color: 'var(--text-secondary)',
-            cursor: 'pointer',
-            opacity: 0.7,
-            transition: 'opacity 0.2s',
-          }}
-          onMouseEnter={e => (e.currentTarget.style.opacity = '1')}
-          onMouseLeave={e => (e.currentTarget.style.opacity = '0.7')}
-        >
-          📷 Take Snapshot
-        </button>}
-      </div>
-    </div>
+          )
+          return s.href ? (
+            <a key={s.label} href={s.href} target="_blank" rel="noopener noreferrer" title={s.label}
+               className="btn btn-icon" aria-label={s.label}>
+              {icon}
+            </a>
+          ) : (
+            <span key={s.label} title={s.label} className="btn btn-icon" style={{ cursor: 'default' }} aria-label={s.label}>
+              {icon}
+            </span>
+          )
+        })}
+      </footer>
+    </aside>
   )
 }

@@ -1,4 +1,6 @@
-// TypeScript interfaces matching FastAPI Pydantic models
+// TypeScript interfaces matching the FastAPI responses
+
+export const ALL_STORES = 'All stores'
 
 export interface Stats {
   total_orders: number
@@ -7,6 +9,21 @@ export interface Stats {
   delivered: number
   cancelled: number
   total_spent: number
+  // Unit-level counts (items kept vs cancelled, incl. partial cancellations)
+  items_active?: number
+  items_cancelled?: number
+  stick_rate?: number
+}
+
+export interface StoreBreakdownRow extends Stats {
+  store: string
+  avg_order?: number
+}
+
+export interface Breakdown {
+  scan: ScanHistory | null
+  stores: StoreBreakdownRow[]
+  totals: Stats
 }
 
 export interface SpendingItem {
@@ -16,19 +33,23 @@ export interface SpendingItem {
   cancelled_quantity: number
   total_spent: number
   stick_rate: number
+  stores?: string[]
 }
 
 export interface OrderItem {
   name: string
   quantity: number
+  cancelledQuantity?: number
   unitPrice: number
   itemType: string
   imageUrl: string
+  sku?: string | null
 }
 
 export interface Order {
   id: number
   orderNumber: string
+  store?: string | null
   orderDate: string | null
   expectedDeliveryDate: string | null
   shippedDate: string | null
@@ -41,6 +62,7 @@ export interface Order {
 export interface ScanHistory {
   id: number
   emailUsed: string
+  store?: string | null
   startDate: string | null
   endDate: string | null
   totalOrders: number
@@ -53,7 +75,9 @@ export interface ScanHistory {
 }
 
 export interface ScanDetail extends ScanHistory {
+  isLatest?: boolean
   items: ScanItem[]
+  stores?: StoreBreakdownRow[]
   orders: Order[]
 }
 
@@ -70,6 +94,12 @@ export interface ScanProgress {
   current: number
   total: number
   status: string
+  // Overall 0..1 progress across every store in the scan (computed by the backend)
+  progress?: number
+  store?: string
+  store_index?: number
+  store_count?: number
+  error?: string
 }
 
 export interface Provider {

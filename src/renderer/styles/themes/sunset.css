@@ -32,4 +32,8 @@
   --stat-delivered: #00bf63;
   --stat-cancelled: #ff4757;
   --stat-spent: #f97316;
+  /* Derived (rgb triplets for rgba(); html2canvas can't parse color-mix) */
+  --accent-rgb: 249, 115, 22;
+  --accent-contrast: #111111;
+  --text-rgb: 255, 255, 255;
 }

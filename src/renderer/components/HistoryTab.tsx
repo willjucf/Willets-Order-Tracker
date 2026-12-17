@@ -1,115 +1,90 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import { api } from '../hooks/useApi'
 import ScanDetailModal from './ScanDetailModal'
 import type { ScanHistory } from '../types'
+import { fmtCount, fmtMoney, fmtRange, parseServerTimestamp } from '../utils/format'
+import Icon from './ui/Icon'
 
-export default function HistoryTab() {
-  const [scans, setScans] = useState<ScanHistory[]>([])
-  const [selectedId, setSelectedId] = useState<number | null>(null)
+interface HistoryTabProps {
+  refreshKey?: number
+}
+
+export default function HistoryTab({ refreshKey }: HistoryTabProps) {
+  const [scans, setScans] = useState<ScanHistory[] | null>(null)
   const [modalScanId, setModalScanId] = useState<number | null>(null)
 
-  useEffect(() => {
-    api<ScanHistory[]>('/api/history').then(setScans).catch(() => {})
+  const load = useCallback(() => {
+    api<ScanHistory[]>('/api/history').then(setScans).catch(() => setScans([]))
   }, [])
 
-  const handleClick = (id: number) => {
-    setSelectedId(id)
-  }
+  useEffect(() => { load() }, [load, refreshKey])
 
-  const handleDoubleClick = (id: number) => {
-    setModalScanId(id)
-  }
+  if (scans === null) return null
 
   if (scans.length === 0) {
     return (
-      <div style={{
-        textAlign: 'center',
-        padding: '60px 20px',
-        color: 'var(--text-secondary)',
-      }}>
-        <div style={{ fontSize: '18px', marginBottom: '8px' }}>No scan history</div>
-        <div style={{ fontSize: '14px' }}>Run a scan to see results here</div>
+      <div className="transparent-element">
+        <div className="empty-state">
+          <div className="t">No scans yet</div>
+          <div className="d">Every scan you run is saved here with its totals and item breakdown.</div>
+        </div>
       </div>
     )
   }
 
   return (
-    <div>
-      <h3 style={{
-        fontSize: '16px',
-        fontWeight: 'bold',
-        marginBottom: '12px',
-        color: 'var(--text-primary)',
-      }}>
-        Scan History
-      </h3>
-      <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '12px' }}>
-        Click to select, double-click to view details
+    <div className="transparent-element">
+      <div className="card-head">
+        <div>
+          <div className="h-section">Scan history</div>
+          <div className="sub">{fmtCount(scans.length)} scans · select one for its full breakdown</div>
+        </div>
       </div>
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th style={{ width: 150 }}>Scanned</th>
+            <th>Store</th>
+            <th>Order dates</th>
+            <th>Account</th>
+            <th className="r">Orders</th>
+            <th className="r">Cancelled</th>
+            <th className="r">Spent</th>
+            <th style={{ width: 36 }} aria-label="Open" />
+          </tr>
+        </thead>
+        <tbody>
+          {scans.map(scan => {
+            const at = parseServerTimestamp(scan.scannedAt)
+            return (
+              <tr key={scan.id} className="clickable" onClick={() => setModalScanId(scan.id)}
+                  tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') setModalScanId(scan.id) }}>
+                <td>
+                  <div className="num" style={{ fontWeight: 500 }}>
+                    {at ? at.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}
+                  </div>
+                  <div className="muted num" style={{ fontSize: 12 }}>
+                    {at ? at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : ''}
+                  </div>
+                </td>
+                <td>{scan.store || <span className="faint">—</span>}</td>
+                <td className="muted" style={{ whiteSpace: 'nowrap' }}>{fmtRange(scan.startDate, scan.endDate)}</td>
+                <td className="muted" style={{ maxWidth: 200 }}><div className="truncate">{scan.emailUsed || '—'}</div></td>
+                <td className="r">{fmtCount(scan.totalOrders)}</td>
+                <td className="r">{fmtCount(scan.totalCancelled)}</td>
+                <td className="r strong">{fmtMoney(scan.totalSpent)}</td>
+                <td className="r faint" style={{ paddingLeft: 0 }}><Icon name="chevron-right" size={15} /></td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-        {scans.map((scan) => (
-          <div
-            key={scan.id}
-            onClick={() => handleClick(scan.id)}
-            onDoubleClick={() => handleDoubleClick(scan.id)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '16px',
-              padding: '12px 16px',
-              backgroundColor: selectedId === scan.id ? 'var(--bg-hover)' : 'var(--bg-header)',
-              borderRadius: '12px',
-              cursor: 'pointer',
-              borderLeft: selectedId === scan.id ? '4px solid var(--accent)' : '4px solid transparent',
-              transition: 'all 0.15s',
-            }}
-          >
-            {/* Date scanned */}
-            <div style={{ minWidth: '140px' }}>
-              <div style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-primary)' }}>
-                {scan.scannedAt ? new Date(scan.scannedAt).toLocaleDateString() : 'Unknown'}
-              </div>
-              <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                {scan.scannedAt ? new Date(scan.scannedAt).toLocaleTimeString() : ''}
-              </div>
-            </div>
-
-            {/* Email used */}
-            <div style={{
-              flex: 1,
-              fontSize: '12px',
-              color: 'var(--text-secondary)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}>
-              {scan.emailUsed}
-            </div>
-
-            {/* Date range */}
-            <div style={{ fontSize: '11px', color: 'var(--text-secondary)', minWidth: '160px' }}>
-              {scan.startDate} — {scan.endDate}
-            </div>
-
-            {/* Stats summary */}
-            <div style={{ display: 'flex', gap: '12px', minWidth: '200px' }}>
-              <span style={{ fontSize: '12px', color: 'var(--stat-orders)' }}>
-                {scan.totalOrders} orders
-              </span>
-              <span style={{ fontSize: '12px', color: 'var(--stat-spent)' }}>
-                ${scan.totalSpent.toFixed(2)}
-              </span>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Detail Modal */}
       {modalScanId !== null && (
         <ScanDetailModal
           scanId={modalScanId}
           onClose={() => setModalScanId(null)}
+          onDeleted={() => { setModalScanId(null); load() }}
         />
       )}
     </div>

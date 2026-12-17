@@ -67,9 +67,10 @@ def get_providers():
 
 @app.get("/api/stores")
 def get_stores():
-    """Get available stores."""
+    """Get available stores ("enabled" = has a working parser and can be scanned)."""
+    scannable = set(scan.scannable_stores())
     return {
-        name: {"senderFilter": config["sender_filter"], "enabled": config["enabled"]}
+        name: {"senderFilter": config["sender_filter"], "enabled": name in scannable}
         for name, config in STORE_CONFIGS.items()
     }
 

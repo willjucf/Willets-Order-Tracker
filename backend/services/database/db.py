@@ -135,12 +135,51 @@ def init_database():
             ("email_used", "TEXT"),
             ("total_confirmed", "INTEGER DEFAULT 0"),
             ("total_spent", "REAL DEFAULT 0.0"),
+            ("store", "TEXT"),             # store scanned, or "All stores"
+            ("store_breakdown", "TEXT"),   # JSON per-store summary captured at scan time
         ]
         for col_name, col_type in scans_columns_to_add:
             try:
                 cursor.execute(f"ALTER TABLE scans ADD COLUMN {col_name} {col_type}")
             except sqlite3.OperationalError:
                 pass  # Column already exists
+
+        # Orders: which store an order came from (multi-store scans + per-store breakdown)
+        store_added = False
+        try:
+            cursor.execute("ALTER TABLE orders ADD COLUMN store TEXT")
+            store_added = True
+        except sqlite3.OperationalError:
+            pass
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_orders_store ON orders(store)")
+        if store_added:
+            _backfill_order_stores(cursor)
+
+        # Items: store sku (to match line items across emails) and item-level cancellations
+        # (Costco cancels individual quantities: "10 ordered, 9 cancelled, 1 shipped").
+        item_columns_to_add = [
+            ("sku", "TEXT"),
+            ("cancelled_quantity", "INTEGER DEFAULT 0"),
+        ]
+        for col_name, col_type in item_columns_to_add:
+            try:
+                cursor.execute(f"ALTER TABLE items ADD COLUMN {col_name} {col_type}")
+            except sqlite3.OperationalError:
+                pass
+
+
+def _backfill_order_stores(cursor):
+    """Label orders saved before the store column existed, where the order number format
+    is unambiguous. Anything else stays NULL (shown as "Unlabeled") until the next scan,
+    which rewrites the orders table anyway."""
+    patterns = [
+        ("Best Buy", "order_number LIKE 'BBY%'"),
+        ("Pokemon Center", "order_number GLOB 'P[0-9]*'"),
+        ("Costco", "length(order_number) = 10 AND order_number GLOB '[0-9]*'"),
+        ("Walmart", "length(order_number) = 15 AND order_number GLOB '2000[0-9]*'"),
+    ]
+    for store, where in patterns:
+        cursor.execute(f"UPDATE orders SET store = ? WHERE store IS NULL AND {where}", (store,))
 
 
 def clear_orders():
