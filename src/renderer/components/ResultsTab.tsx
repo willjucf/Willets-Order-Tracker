@@ -20,9 +20,10 @@ interface ResultsTabProps {
   backgroundPath?: string | null
 }
 
-type SnapshotMode = 'full' | 'breakdown'
+/** full = totals + stores + items · items = totals + items · breakdown = totals + stores */
+type SnapshotMode = 'full' | 'items' | 'breakdown'
 
-/** Items shown in a 'full' snapshot (two columns) */
+/** Items shown in a 'full' / 'items' snapshot (two columns) */
 const SNAPSHOT_ITEMS = 24
 
 interface PendingSnapshot {
@@ -59,6 +60,12 @@ function SnapshotMenu({ onPick, disabled, multiStore }: { onPick: (m: SnapshotMo
             <span className="t">Full results</span>
             <span className="d">Totals{multiStore ? ', every store' : ''} and your top {SNAPSHOT_ITEMS} items</span>
           </button>
+          {multiStore && (
+            <button className="menu-item" role="menuitem" onClick={() => pick('items')}>
+              <span className="t">Totals & items</span>
+              <span className="d">Totals and your top {SNAPSHOT_ITEMS} items, no store table</span>
+            </button>
+          )}
           <button className="menu-item" role="menuitem" onClick={() => pick('breakdown')}>
             <span className="t">{multiStore ? 'Store breakdown' : 'Totals only'}</span>
             <span className="d">{multiStore ? 'Totals and per-store numbers, no item list' : 'Headline numbers, no item list'}</span>
@@ -345,11 +352,11 @@ export default function ResultsTab({ refreshKey, username, backgroundPath }: Res
               range={rangeLabel}
               username={username}
               stats={stats}
-              stores={multiStore ? stores : undefined}
+              stores={multiStore && snapshotMode !== 'items' ? stores : undefined}
               totals={breakdown?.totals}
               selectedStore={storeFilter}
-              items={snapshotMode === 'full' ? spending.slice(0, SNAPSHOT_ITEMS) : undefined}
-              hiddenItems={snapshotMode === 'full' ? Math.max(0, spending.length - SNAPSHOT_ITEMS) : 0}
+              items={snapshotMode !== 'breakdown' ? spending.slice(0, SNAPSHOT_ITEMS) : undefined}
+              hiddenItems={snapshotMode !== 'breakdown' ? Math.max(0, spending.length - SNAPSHOT_ITEMS) : 0}
               showItemStores={multiStore && !storeFilter}
             />
           )}
