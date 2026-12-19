@@ -8,7 +8,6 @@
  * Updates:
  *   - package.json
  *   - backend/utils/config.py  (APP_VERSION)
- *   - build.bat                (installer filename in echo)
  *   - README.md                (title + installer filename)
  */
 
@@ -45,14 +44,7 @@ config = config.replace(/APP_VERSION = "[^"]*"/, `APP_VERSION = "${newVersion}"`
 fs.writeFileSync(configPath, config)
 updated.push('backend/utils/config.py')
 
-// 3. build.bat
-const batPath = path.join(root, 'build.bat')
-let bat = fs.readFileSync(batPath, 'utf8')
-bat = bat.replace(/Willets Order Tracker Setup \d+\.\d+\.\d+\.exe/g, `Willets Order Tracker Setup ${newVersion}.exe`)
-fs.writeFileSync(batPath, bat)
-updated.push('build.bat')
-
-// 4. README.md
+// 3. README.md
 const readmePath = path.join(root, 'README.md')
 let readme = fs.readFileSync(readmePath, 'utf8')
 readme = readme.replace(/# Willet's Order Tracker v[\d.]+/, `# Willet's Order Tracker v${displayVersion}`)

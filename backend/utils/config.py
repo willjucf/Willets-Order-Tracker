@@ -4,7 +4,7 @@ from pathlib import Path
 
 # Application info
 APP_NAME = "Willet's Order Tracker"
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.7.2"
 APP_FULL_NAME = APP_NAME
 
 # GitHub repo for updates

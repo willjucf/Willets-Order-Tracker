@@ -1,14 +1,24 @@
-import { app, BrowserWindow, shell, Menu } from 'electron'
+import { app, BrowserWindow, shell, Menu, dialog } from 'electron'
 import { spawn, spawnSync, ChildProcess } from 'child_process'
 import path from 'path'
 import http from 'http'
+import fs from 'fs'
 
 const BACKEND_PORT = 8420
 const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`
+// Must match the PyInstaller --name in build.bat and the taskkill in build/installer.nsh.
+const BACKEND_EXE = 'order-tracker-backend.exe'
 
 let mainWindow: BrowserWindow | null = null
 let backendProcess: ChildProcess | null = null
 let backendKilled = false
+let backendExitCode: number | null = null
+let backendOutput = ''
+
+// Same folder the backend keeps its database in (%APPDATA%\WalmartOrderTracker).
+function backendLogPath(): string {
+  return path.join(app.getPath('appData'), 'WalmartOrderTracker', 'backend.log')
+}
 
 function startBackend(): ChildProcess | null {
   const isDev = !app.isPackaged
@@ -20,16 +30,49 @@ function startBackend(): ChildProcess | null {
     return null
   }
 
-  // In production, spawn the bundled backend executable.
-  const backendPath = path.join(process.resourcesPath, 'backend', 'main.exe')
-  const proc = spawn(backendPath, [], { stdio: 'pipe' })
-  proc.stdout?.on('data', (data) => console.log(`[backend] ${data}`))
-  proc.stderr?.on('data', (data) => console.error(`[backend] ${data}`))
+  // In production, spawn the bundled backend executable. Its output goes to
+  // backend.log so a crash on someone else's PC can be diagnosed.
+  let log: fs.WriteStream | null = null
+  try {
+    fs.mkdirSync(path.dirname(backendLogPath()), { recursive: true })
+    log = fs.createWriteStream(backendLogPath(), { flags: 'w' })
+  } catch {}
+
+  const record = (data: Buffer) => {
+    const text = data.toString()
+    backendOutput = (backendOutput + text).slice(-4000)
+    log?.write(text)
+  }
+
+  const backendPath = path.join(process.resourcesPath, 'backend', BACKEND_EXE)
+  const proc = spawn(backendPath, [], { stdio: 'pipe', windowsHide: true })
+  proc.stdout?.on('data', record)
+  proc.stderr?.on('data', record)
+  proc.on('error', (err) => record(Buffer.from(`Failed to launch ${backendPath}: ${err.message}\n`)))
+  proc.on('exit', (code) => {
+    backendExitCode = code ?? -1
+    log?.end()
+  })
   return proc
 }
 
+function showBackendError() {
+  const tail = backendOutput.trim().split(/\r?\n/).slice(-12).join('\n')
+  dialog.showMessageBoxSync({
+    type: 'error',
+    title: "Willet's Order Tracker",
+    message: 'The background service failed to start, so email connection and scanning will not work.',
+    detail:
+      (backendExitCode != null
+        ? `The service exited with code ${backendExitCode}.`
+        : `Nothing answered on port ${BACKEND_PORT}. Another program (or another copy of this app) may be using it.`) +
+      (tail ? `\n\nLast output:\n${tail}` : '') +
+      `\n\nFull log: ${backendLogPath()}`,
+  })
+}
+
 // Kill the backend and its ENTIRE process tree. `child.kill()` alone only
-// signals the direct child; the bundled main.exe spawns its own Python child
+// signals the direct child; the bundled backend exe (PyInstaller onefile) spawns its own Python child
 // (which runs uvicorn), so a plain kill leaves that grandchild alive and still
 // holding port 8420 — the "orphaned backend" that survives the red X. On
 // Windows, taskkill /T kills the whole tree, /F forces it. Synchronous so it
@@ -71,7 +114,10 @@ function waitForBackend(maxRetries = 30): Promise<void> {
 
     function retry() {
       retries++
-      if (retries >= maxRetries) {
+      // Bundled backend already died — no point waiting out the full timeout.
+      if (backendExitCode != null) {
+        reject(new Error('Backend exited'))
+      } else if (retries >= maxRetries) {
         reject(new Error('Backend failed to start'))
       } else {
         setTimeout(check, 500)
@@ -121,13 +167,16 @@ app.whenReady().then(async () => {
   // Start backend
   backendProcess = startBackend()
 
+  let backendFailed = false
   try {
     await waitForBackend()
   } catch (e) {
     console.error('Failed to start backend:', e)
+    backendFailed = app.isPackaged
   }
 
   await createWindow()
+  if (backendFailed) showBackendError()
 })
 
 // Pressing the red X closes the window → window-all-closed fires. Kill the

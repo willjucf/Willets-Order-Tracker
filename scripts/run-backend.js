@@ -5,18 +5,20 @@
 // "App execution alias" stubs, which print "Python was not found" and exit
 // instead of running Python. When that happens `npm run dev:backend` silently
 // fails, uvicorn never binds port 8420, and the Electron frontend ends up
-// talking to whatever else is on that port (e.g. a stale installed main.exe).
+// talking to whatever else is on that port (e.g. a stale installed backend).
 //
 // This launcher probes a list of candidate interpreters, verifies each one
 // actually runs Python (not an alias stub), and then execs uvicorn with the
 // first working one. Run from the `backend/` directory (see package.json).
 
 const { spawnSync, spawn } = require('child_process');
+const path = require('path');
 
 // Candidate interpreters, most-specific first.
 const CANDIDATES = [
-  // Known-good absolute path on the primary dev machine (documented in CLAUDE.md).
-  'C:\\Users\\wwj3d\\AppData\\Local\\Python\\bin\\python3.exe',
+  // Project venv (created by build.bat, or by the README's dev setup) — has the
+  // backend's requirements installed, so prefer it.
+  path.join(__dirname, '..', 'backend', '.venv', 'Scripts', 'python.exe'),
   // Windows Python launcher — bypasses the Store aliases.
   { cmd: 'py', preArgs: ['-3'] },
   'python3',

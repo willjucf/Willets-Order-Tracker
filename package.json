@@ -1,6 +1,6 @@
 {
   "name": "order-tracker",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Willet's Order Tracker",
   "main": "dist-electron/main/index.js",
   "scripts": {
@@ -51,13 +51,21 @@
       }
     ],
     "win": {
-      "target": "nsis",
-      "icon": "build/icon.ico"
+      "target": "nsis"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "Willets Order Tracker Setup ${version}.${ext}"
+      "artifactName": "Willets Order Tracker Setup ${version}.${ext}",
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Willet's Order Tracker",
+      "runAfterFinish": true,
+      "include": "build/installer.nsh"
     }
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
